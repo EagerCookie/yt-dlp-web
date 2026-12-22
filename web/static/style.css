@@ -2147,6 +2147,10 @@ body.player-active .main-content {
     color: var(--accent);
 }
 
+.sync-status-error {
+    color: var(--error);
+}
+
 .sync-iframe {
     width: 100%;
     height: 280px;

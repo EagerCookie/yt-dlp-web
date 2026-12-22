@@ -941,7 +941,13 @@ async def _proxy_snapweb_ws(ws: WebSocket, ws_path: str):
         target_url = f'{target_url}?{ws.url.query}'
 
     try:
-        async with websockets.connect(target_url, max_size=None) as upstream:
+        async with websockets.connect(
+            target_url,
+            max_size=None,
+            open_timeout=5.0,
+            ping_interval=None,
+        ) as upstream:
+            logger.info('snapweb WS proxy connected (%s -> %s)', ws_path, target_url)
             async def client_to_upstream():
                 while True:
                     msg = await ws.receive()
@@ -971,6 +977,7 @@ async def _proxy_snapweb_ws(ws: WebSocket, ws_path: str):
     except Exception as e:
         logger.warning('snapweb WS proxy failed (%s): %s', ws_path, e)
     finally:
+        logger.info('snapweb WS proxy closed (%s)', ws_path)
         try:
             await ws.close()
         except Exception:

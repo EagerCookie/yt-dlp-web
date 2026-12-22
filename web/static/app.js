@@ -2641,7 +2641,7 @@ function toggleSyncConnect() {
         clientName: state.settings.snapcastClientName,
         debug: state.settings.snapcastDebug,
     });
-    if (client.connected) {
+    if (client.connected || client.connecting) {
         client.disconnect();
     } else {
         client.connect(wsUrl('/stream'));
@@ -2683,15 +2683,24 @@ function updateSyncUI() {
     const btnEl = $('sync-connect-btn');
     const client = _snapClient;
     const connected = Boolean(client && client.connected);
+    const connecting = Boolean(client && client.connecting);
     const playing = Boolean(client && client.playing);
+    const lastError = (client && client.lastError) || '';
 
     if (statusEl) {
+        statusEl.title = lastError;
         if (connected && playing) {
             statusEl.textContent = 'Playing';
             statusEl.className = 'sync-status sync-status-playing';
         } else if (connected) {
             statusEl.textContent = 'Connected';
             statusEl.className = 'sync-status sync-status-connected';
+        } else if (connecting) {
+            statusEl.textContent = 'Connecting...';
+            statusEl.className = 'sync-status';
+        } else if (lastError) {
+            statusEl.textContent = `Error: ${lastError}`;
+            statusEl.className = 'sync-status sync-status-error';
         } else {
             statusEl.textContent = 'Disconnected';
             statusEl.className = 'sync-status';
@@ -2706,8 +2715,8 @@ function updateSyncUI() {
         }
     }
     if (btnEl) {
-        btnEl.textContent = connected ? 'Disconnect' : 'Connect';
-        btnEl.classList.toggle('active', connected);
+        btnEl.textContent = connected ? 'Disconnect' : connecting ? 'Cancel' : 'Connect';
+        btnEl.classList.toggle('active', connected || connecting);
     }
 }
 

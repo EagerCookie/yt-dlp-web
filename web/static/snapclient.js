@@ -12,7 +12,7 @@
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 function _snapUuidV4() {
-    if (crypto && typeof crypto.randomUUID === 'function') {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
         return crypto.randomUUID();
     }
     return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -727,7 +727,9 @@ class SnapClient {
         this._ctx = null;
         this._gainNode = null;
         this._connected = false;
+        this._connecting = false;
         this._playing = false;
+        this._lastError = '';
         this._onStateChange = null;
         this._onSettingsChange = null;
 
@@ -747,6 +749,7 @@ class SnapClient {
         this._syncHandle = null;
 
         this._playTime = 0;
+        this._playGen = 0;
         this._audioBuffers = [];
         this._freeBuffers = [];
         this._bufferDurationMs = 80;
@@ -767,7 +770,9 @@ class SnapClient {
 
     get clientId() { return this._clientId; }
     get connected() { return this._connected; }
+    get connecting() { return this._connecting; }
     get playing() { return this._playing; }
+    get lastError() { return this._lastError; }
     get codec() { return this._codec; }
     get volume() { return this._volume; }
     get muted() { return this._muted; }
@@ -790,12 +795,15 @@ class SnapClient {
         this._autoReconnect = true;
         this._reconnectUrl = streamUrl || wsUrl('/stream');
         this._reconnectDelay = 1000;
+        this._connecting = true;
+        this._lastError = '';
         this._clearReconnectTimer();
         // Unlock AudioContext inside the user gesture call stack.
         this._setupAudioContext();
         if (this._ctx && this._ctx.state === 'suspended') {
             this._ctx.resume().catch(() => {});
         }
+        this._notifyState();
         this._doConnect(this._reconnectUrl);
     }
 
@@ -818,7 +826,9 @@ class SnapClient {
             this._gainNode = null;
         }
         this._connected = false;
+        this._connecting = false;
         this._playing = false;
+        this._lastError = '';
         this._codec = '';
         this._stream = null;
         this._sampleFormat = null;
@@ -845,20 +855,24 @@ class SnapClient {
     }
 
     _doConnect(url) {
+        this._closeWs();
+        this._stopAudio();
         this._timeProvider = new TimeProvider();
         this._stream = null;
         this._playTime = 0;
-        this._audioBuffers = [];
-        this._freeBuffers = [];
         this._playing = false;
 
         try {
-            this._ws = new WebSocket(url);
-            this._ws.binaryType = 'arraybuffer';
+            const ws = new WebSocket(url);
+            ws.binaryType = 'arraybuffer';
+            this._ws = ws;
 
-            this._ws.onopen = () => {
+            ws.onopen = () => {
+                if (ws !== this._ws) return;
                 this._log('Connected to', url);
+                this._connecting = false;
                 this._connected = true;
+                this._lastError = '';
                 this._reconnectDelay = 1000;
 
                 const hello = new HelloMessage();
@@ -867,30 +881,46 @@ class SnapClient {
                 this._sendMessage(hello);
 
                 this._syncTime();
+                if (this._syncHandle) clearInterval(this._syncHandle);
                 this._syncHandle = setInterval(() => this._syncTime(), 1000);
                 this._notifyState();
             };
 
-            this._ws.onmessage = (ev) => this._onMessage(ev);
+            ws.onmessage = (ev) => {
+                if (ws !== this._ws) return;
+                this._onMessage(ev);
+            };
 
-            this._ws.onclose = () => {
-                this._log('Disconnected');
+            ws.onclose = (ev) => {
+                if (ws !== this._ws) return;
+                this._log('Disconnected', ev.code, ev.reason || '');
                 if (this._syncHandle) {
                     clearInterval(this._syncHandle);
                     this._syncHandle = null;
                 }
+                this._ws = null;
                 this._stopAudio();
                 this._connected = false;
+                this._connecting = false;
                 this._playing = false;
+                if (this._autoReconnect && ev.code && ev.code !== 1000) {
+                    this._lastError = ev.reason || `Closed (code ${ev.code})`;
+                }
                 this._notifyState();
                 if (this._autoReconnect) this._scheduleReconnect();
             };
 
-            this._ws.onerror = (err) => {
+            ws.onerror = (err) => {
+                if (ws !== this._ws) return;
                 this._log('WebSocket error', err);
+                this._lastError = 'WebSocket connection failed';
+                this._notifyState();
             };
         } catch (e) {
             this._log('Failed to connect:', e);
+            this._connecting = false;
+            this._lastError = e.message || 'Failed to connect';
+            this._notifyState();
             if (this._autoReconnect) this._scheduleReconnect();
         }
     }
@@ -901,6 +931,8 @@ class SnapClient {
         this._reconnectTimer = setTimeout(() => {
             this._reconnectTimer = null;
             if (this._autoReconnect && this._reconnectUrl) {
+                this._connecting = true;
+                this._notifyState();
                 this._doConnect(this._reconnectUrl);
             }
         }, this._reconnectDelay);
@@ -916,9 +948,15 @@ class SnapClient {
 
     _closeWs() {
         if (this._ws) {
-            this._ws.onclose = null;
-            this._ws.close();
+            const ws = this._ws;
             this._ws = null;
+            ws.onopen = null;
+            ws.onmessage = null;
+            ws.onerror = null;
+            ws.onclose = null;
+            if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                ws.close();
+            }
         }
     }
 
@@ -938,12 +976,14 @@ class SnapClient {
     }
 
     _stopAudio() {
+        this._playGen += 1;
         while (this._audioBuffers.length > 0) {
             const buf = this._audioBuffers.pop();
             buf.source.onended = null;
             try { buf.source.stop(); } catch (_) {}
         }
         this._freeBuffers.length = 0;
+        this._playing = false;
     }
 
     _onMessage(msg) {
@@ -1040,14 +1080,15 @@ class SnapClient {
 
     _play() {
         if (!this._ctx || !this._stream) return;
+        const gen = this._playGen;
         this._playTime = this._timeProvider.nowSec() + 0.12;
         for (let i = 0; i < this._audioBufferCount; i++) {
-            this._playNext();
+            this._playNext(gen);
         }
     }
 
-    _playNext() {
-        if (!this._ctx || !this._stream || !this._connected) return;
+    _playNext(gen) {
+        if (gen !== this._playGen || !this._ctx || !this._stream || !this._connected) return;
 
         const nowSec = this._timeProvider.nowSec();
         if (this._playTime < nowSec) {
@@ -1070,11 +1111,12 @@ class SnapClient {
         const entry = { buffer, source };
         this._audioBuffers.push(entry);
         source.onended = () => {
+            if (gen !== this._playGen) return;
             const idx = this._audioBuffers.indexOf(entry);
             if (idx !== -1) {
                 this._freeBuffers.push(this._audioBuffers.splice(idx, 1)[0].buffer);
             }
-            this._playNext();
+            this._playNext(gen);
         };
         source.start(this._playTime);
         this._playTime += (this._bufferFrameCount / rate) / this._sampleFormat.rate;
