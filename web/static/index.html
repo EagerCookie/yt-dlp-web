@@ -259,7 +259,7 @@
             </div>
             <div class="radio-queue" id="radio-queue"></div>
 
-            <!-- SnapCast: native sync player -->
+            <!-- SnapCast: client controls + link to official snapweb -->
             <div id="sync-section" class="sync-section" hidden>
                 <div class="radio-panel-header">
                     <span>Sync Player</span>
@@ -267,12 +267,7 @@
                 </div>
                 <div class="sync-body">
                     <div class="sync-local">
-                        <div class="sync-status" id="sync-status">Disconnected</div>
-                        <div class="sync-local-controls">
-                            <button class="btn-sm sync-connect-btn" id="sync-connect-btn" onclick="toggleSyncConnect()">Connect</button>
-                            <input type="range" class="volume-slider sync-volume" id="sync-volume" min="0" max="100" value="80" step="1"
-                                   oninput="setSyncVolume(this.value)" title="Local volume">
-                        </div>
+                        <a class="btn-sm sync-connect-btn" href="/snapweb/" target="_blank" rel="noopener">Open Snapweb</a>
                     </div>
                     <div class="sync-clients" id="sync-clients"></div>
                 </div>
@@ -362,7 +357,6 @@
         </div>
     </div>
 
-    <script src="/static/snapclient.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>

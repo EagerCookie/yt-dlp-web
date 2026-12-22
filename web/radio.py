@@ -1,4 +1,4 @@
-"""Radio engine — streams a playlist as continuous MP3 via FFmpeg."""
+"""Radio engine — streams a playlist via a single FFmpeg process (MP3 + optional PCM)."""
 
 import asyncio
 import logging
@@ -24,7 +24,6 @@ class RadioEngine:
         self._running: bool = False
         self._task: asyncio.Task | None = None
         self._process: asyncio.subprocess.Process | None = None
-        self._snap_process: asyncio.subprocess.Process | None = None
         self._snap_task: asyncio.Task | None = None
         self._skip_event: asyncio.Event = asyncio.Event()
         self._subscribers: list[asyncio.Queue] = []
@@ -143,8 +142,7 @@ class RadioEngine:
     async def _stop_internal(self):
         self._running = False
         self._skip_event.set()
-        # 1. Cancel the stream task — this triggers _feed_track's finally
-        #    which is the PRIMARY cleanup path for both FFmpeg processes.
+        # 1. Cancel the stream task — triggers _feed_track's finally cleanup.
         if self._task and not self._task.done():
             self._task.cancel()
             try:
@@ -152,8 +150,8 @@ class RadioEngine:
             except (asyncio.CancelledError, Exception):
                 pass
         self._task = None
-        # 2. Safety net: kill any leftover processes that finally might have missed
-        await self._stop_snap_process()
+        # 2. Safety net: cancel snap reader task and kill any leftover FFmpeg process.
+        await self._cancel_snap_task()
         if self._process and self._process.returncode is None:
             try:
                 self._process.kill()
@@ -161,10 +159,10 @@ class RadioEngine:
             except Exception:
                 pass
         self._process = None
-        # 3. Flush FIFO with silence so snapserver doesn't play leftover noise
+        # 3. Flush FIFO with silence so snapserver doesn't play leftover audio.
         if self._snapcast and self._snapcast.enabled:
             self._snapcast.flush_silence()
-        # 4. Send empty sentinel to all subscribers so they disconnect
+        # 4. Send empty sentinel to all HTTP subscribers so they disconnect.
         for q in self._subscribers:
             try:
                 q.put_nowait(b'')
@@ -177,9 +175,10 @@ class RadioEngine:
     async def _stream_loop(self):
         try:
             while self._running:
-                # Wait for at least one listener (HTTP or SnapCast) before starting FFmpeg
-                has_snapcast = self._snapcast and self._snapcast.enabled
-                while self._running and not self._subscribers and not has_snapcast:
+                # Wait for at least one listener (HTTP or SnapCast) before starting FFmpeg.
+                while self._running and not self._subscribers and not (
+                    self._snapcast and self._snapcast.enabled
+                ):
                     await asyncio.sleep(0.5)
                 if not self._running:
                     break
@@ -214,51 +213,76 @@ class RadioEngine:
 
         self._skip_event.clear()
 
-        # Always re-encode to ensure clean MP3 frames for streaming.
-        # MP3 128k encoding is ~1-2% CPU — negligible.
-        # -c:a copy is unreliable for streaming (leaks ID3/Xing headers).
+        use_snapcast = bool(self._snapcast and self._snapcast.enabled)
+        pcm_r: int | None = None
+        pcm_w: int | None = None
+        pcm_transport = None
+
+        cmd = [
+            'ffmpeg', '-hide_banner', '-loglevel', 'error',
+            '-re',
+            '-threads', '1',
+            '-i', file_path,
+            # Output 1: clean MP3 frames for HTTP /radio/stream listeners
+            '-map', '0:a', '-vn',
+            '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', '-ar', '44100',
+            '-write_xing', '0',
+            '-id3v2_version', '0',
+            '-f', 'mp3',
+            'pipe:1',
+        ]
+        pass_fds: tuple[int, ...] = ()
+
+        if use_snapcast:
+            pcm_r, pcm_w = os.pipe()
+            cmd.extend([
+                # Output 2: PCM s16le from the SAME decoded stream & -re clock
+                '-map', '0:a', '-vn',
+                '-c:a', 'pcm_s16le', '-ac', '2', '-ar', '44100',
+                '-f', 's16le',
+                f'pipe:{pcm_w}',
+            ])
+            pass_fds = (pcm_w,)
+
         try:
             self._process = await asyncio.create_subprocess_exec(
-                'ffmpeg', '-hide_banner', '-loglevel', 'error',
-                '-re',
-                '-threads', '1',
-                '-i', file_path,
-                '-vn',
-                '-c:a', 'libmp3lame', '-b:a', '128k', '-ac', '2', '-ar', '44100',
-                '-write_xing', '0',
-                '-id3v2_version', '0',
-                '-f', 'mp3',
-                'pipe:1',
+                *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                pass_fds=pass_fds,
             )
         except Exception as e:
             log.error('Radio: failed to start ffmpeg: %s', e)
+            for fd in (pcm_r, pcm_w):
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
             return
-
-        # Start a second FFmpeg for SnapCast: PCM s16le → snapfifo
-        if self._snapcast and self._snapcast.enabled:
-            try:
-                self._snap_process = await asyncio.create_subprocess_exec(
-                    'ffmpeg', '-hide_banner', '-loglevel', 'error',
-                    '-re',
-                    '-threads', '1',
-                    '-i', file_path,
-                    '-vn',
-                    '-c:a', 'pcm_s16le', '-ac', '2', '-ar', '44100',
-                    '-f', 's16le',
-                    'pipe:1',
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                self._snap_task = asyncio.create_task(
-                    self._pipe_pcm_to_snapcast(self._snap_process))
-            except Exception as e:
-                log.warning('Radio: failed to start snapcast ffmpeg: %s', e)
+        finally:
+            # Parent must close write end after spawn so EOF propagates when FFmpeg exits.
+            if pcm_w is not None and self._process is not None:
+                try:
+                    os.close(pcm_w)
+                except OSError:
+                    pass
+                pcm_w = None
 
         try:
+            if pcm_r is not None:
+                loop = asyncio.get_running_loop()
+                pcm_reader = asyncio.StreamReader()
+                pipe_file = os.fdopen(pcm_r, 'rb', buffering=0)
+                pcm_r = None  # ownership transferred to pipe_file / transport
+                pcm_transport, _ = await loop.connect_read_pipe(
+                    lambda: asyncio.StreamReaderProtocol(pcm_reader),
+                    pipe_file,
+                )
+                self._snap_task = asyncio.create_task(
+                    self._pipe_pcm_to_snapcast(pcm_reader))
+
             while self._running and not self._skip_event.is_set():
-                # If all listeners disconnected and no snapcast, stop FFmpeg
                 if not self._subscribers and not (self._snapcast and self._snapcast.enabled):
                     break
                 try:
@@ -270,6 +294,14 @@ class RadioEngine:
                     break  # Track finished
                 self._broadcast_chunk(chunk)
         finally:
+            await self._cancel_snap_task()
+            if pcm_transport is not None:
+                pcm_transport.close()
+            if pcm_r is not None:
+                try:
+                    os.close(pcm_r)
+                except OSError:
+                    pass
             if self._process and self._process.returncode is None:
                 try:
                     self._process.kill()
@@ -277,13 +309,10 @@ class RadioEngine:
                 except Exception:
                     pass
             self._process = None
-            # Clean up snapcast FFmpeg and flush FIFO
-            await self._stop_snap_process()
-            if self._snapcast and self._snapcast.enabled:
+            if use_snapcast and self._snapcast and self._snapcast.enabled:
                 self._snapcast.flush_silence()
 
-    async def _stop_snap_process(self):
-        """Kill the snapcast FFmpeg process and task if running."""
+    async def _cancel_snap_task(self):
         if self._snap_task and not self._snap_task.done():
             self._snap_task.cancel()
             try:
@@ -291,19 +320,12 @@ class RadioEngine:
             except (asyncio.CancelledError, Exception):
                 pass
         self._snap_task = None
-        if self._snap_process and self._snap_process.returncode is None:
-            try:
-                self._snap_process.kill()
-                await self._snap_process.wait()
-            except Exception:
-                pass
-        self._snap_process = None
 
-    async def _pipe_pcm_to_snapcast(self, proc: asyncio.subprocess.Process):
-        """Read PCM chunks from FFmpeg and write to snapfifo."""
+    async def _pipe_pcm_to_snapcast(self, reader: asyncio.StreamReader):
+        """Read PCM chunks from FFmpeg's secondary pipe and feed SnapcastManager."""
         try:
             while True:
-                chunk = await proc.stdout.read(CHUNK_SIZE)
+                chunk = await reader.read(CHUNK_SIZE)
                 if not chunk:
                     break
                 self._snapcast.write_chunk(chunk)

@@ -2113,7 +2113,6 @@ function startRadioPolling() {
     if (_radioPollingInterval) return;
     _radioPollingInterval = setInterval(() => {
         pollRadioStatus();
-        loadSnapcastStatus();
     }, 5000);
 }
 function stopRadioPolling() {
@@ -2196,14 +2195,11 @@ function updateRadioUI() {
     } else {
         bar.hidden = true;
         document.body.classList.remove('radio-active');
-        // Close sync panel and disconnect client if open
+        // Close sync panel if open
         if (_syncPanelOpen) {
             _syncPanelOpen = false;
             const section = $('sync-section');
             if (section) section.hidden = true;
-        }
-        if (_snapClient && _snapClient.connected) {
-            _snapClient.disconnect();
         }
     }
 }
@@ -2217,6 +2213,10 @@ function connectRadioWS() {
     ws.onmessage = (e) => {
         try {
             const data = JSON.parse(e.data);
+            if (data.type === 'snapcast') {
+                applySnapcastState(data);
+                return;
+            }
             if (data.stopped) {
                 state.radio.active = false;
                 state.radio.nowPlaying = null;
@@ -2363,7 +2363,7 @@ function copyRadioUrl() {
     }).catch(() => {});
 }
 
-// --- SnapCast: Native Sync Client ---
+// --- SnapCast: Server Control (push via /ws/radio) & Snapweb Link ---
 
 state.snapcast = {
     enabled: false,
@@ -2371,25 +2371,10 @@ state.snapcast = {
 };
 
 let _syncPanelOpen = false;
-let _snapClient = null;
-
-function _getSnapClient() {
-    if (!_snapClient) {
-        _snapClient = new SnapClient();
-        _snapClient.onStateChange = () => {
-            updateSyncUI();
-            // Refresh client list when connection state changes
-            loadSnapcastStatus();
-        };
-    }
-    return _snapClient;
-}
 
 function openSnapcastPlayer() {
     toggleSyncPanel();
 }
-
-let _syncRefreshInterval = null;
 
 function toggleSyncPanel() {
     _syncPanelOpen = !_syncPanelOpen;
@@ -2404,63 +2389,28 @@ function toggleSyncPanel() {
             loadRadioQueue();
         }
         section.hidden = false;
+        // One-shot cache fetch; ongoing updates arrive via /ws/radio push events.
         loadSnapcastStatus();
-        // Periodic refresh while panel is open
-        _syncRefreshInterval = setInterval(loadSnapcastStatus, 5000);
     } else {
         section.hidden = true;
-        if (_syncRefreshInterval) {
-            clearInterval(_syncRefreshInterval);
-            _syncRefreshInterval = null;
-        }
     }
     updateSyncBtnState();
-}
-
-function toggleSyncConnect() {
-    const client = _getSnapClient();
-    if (client.connected) {
-        client.disconnect();
-    } else {
-        client.connect(location.hostname, 1780);
-    }
-    updateSyncUI();
-}
-
-function setSyncVolume(value) {
-    const client = _getSnapClient();
-    client.setVolume(parseInt(value));
-}
-
-function updateSyncUI() {
-    const client = _getSnapClient();
-    const statusEl = $('sync-status');
-    const btnEl = $('sync-connect-btn');
-    if (statusEl) {
-        if (client.connected && client.playing) {
-            statusEl.textContent = 'Playing';
-            statusEl.className = 'sync-status sync-status-playing';
-        } else if (client.connected) {
-            statusEl.textContent = 'Connected';
-            statusEl.className = 'sync-status sync-status-connected';
-        } else {
-            statusEl.textContent = 'Disconnected';
-            statusEl.className = 'sync-status';
-        }
-    }
-    if (btnEl) {
-        btnEl.textContent = client.connected ? 'Disconnect' : 'Connect';
-        btnEl.classList.toggle('active', client.connected);
-    }
 }
 
 function updateSyncBtnState() {
     const btn = $('radio-sync-btn');
     if (!btn) return;
-    const client = _snapClient;
-    const isConnected = client && client.connected;
-    btn.classList.toggle('active', isConnected || _syncPanelOpen);
+    btn.classList.toggle('active', _syncPanelOpen);
     btn.title = _syncPanelOpen ? 'Close sync panel' : 'Open sync panel';
+}
+
+function applySnapcastState(data) {
+    state.snapcast.enabled = Boolean(data.enabled);
+    state.snapcast.clients = data.clients || [];
+    const syncBtn = $('radio-sync-btn');
+    if (syncBtn) syncBtn.hidden = !state.snapcast.enabled;
+    updateSnapcastCounter();
+    renderSyncClients();
 }
 
 function updateSnapcastCounter() {
@@ -2480,10 +2430,7 @@ async function loadSnapcastStatus() {
         const resp = await fetch('/api/snapcast/status');
         if (!resp.ok) return;
         const data = await resp.json();
-        state.snapcast.enabled = data.enabled;
-        state.snapcast.clients = data.clients || [];
-        updateSnapcastCounter();
-        renderSyncClients();
+        applySnapcastState(data);
     } catch (e) {
         console.error('Failed to load SnapCast status', e);
     }
@@ -2529,7 +2476,6 @@ async function toggleSnapClientMute(clientId, muted) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ client_id: clientId, muted }),
         });
-        loadSnapcastStatus();
     } catch (e) {
         console.error('Failed to toggle SnapCast mute', e);
     }

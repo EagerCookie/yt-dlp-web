@@ -6,8 +6,10 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
+import httpx
+import websockets
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -246,8 +248,16 @@ async def lifespan(app: FastAPI):
     app.state.active_tasks: dict[str, asyncio.Task] = {}
     app.state.cancel_events: dict[str, threading.Event] = {}
 
-    # SnapCast integration
+    # Shared HTTP client (used for snapweb reverse proxy)
+    app.state.http_client = httpx.AsyncClient(timeout=30.0)
+
+    # SnapCast integration (persistent WS JSON-RPC + FIFO writer)
     snapcast = SnapcastManager()
+
+    async def on_snapcast_update(payload: dict):
+        await app.state.ws_manager.broadcast_radio({'type': 'snapcast', **payload})
+
+    snapcast.set_on_update(on_snapcast_update)
     await snapcast.start()
     app.state.snapcast = snapcast
     app.state.radio.set_snapcast(snapcast)
@@ -263,6 +273,7 @@ async def lifespan(app: FastAPI):
         cleanup_task.cancel()
     await app.state.radio.stop()
     await snapcast.stop()
+    await app.state.http_client.aclose()
     executor.shutdown(wait=False)
     await db.close()
 
@@ -890,16 +901,128 @@ async def radio_stream():
     )
 
 
-# --- SnapCast endpoints ---
+# --- SnapCast endpoints & snapweb reverse proxy ---
+
+SNAPWEB_HTTP_BASE = os.environ.get('SNAPWEB_HTTP_BASE', 'http://127.0.0.1:1780')
+SNAPWEB_WS_BASE = os.environ.get('SNAPWEB_WS_BASE', 'ws://127.0.0.1:1780')
+_HOP_BY_HOP_HEADERS = {
+    'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
+    'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-encoding',
+    'content-length', 'host',
+}
 
 
 @app.get('/api/snapcast/status')
 async def snapcast_status():
     sc = app.state.snapcast
-    return {
-        'enabled': sc.enabled,
-        'clients': await sc.get_clients() if sc.enabled else [],
+    return sc.status_payload()
+
+
+@app.get('/snapweb')
+async def snapweb_redirect():
+    return RedirectResponse(url='/snapweb/', status_code=307)
+
+
+async def _proxy_snapweb_ws(ws: WebSocket, ws_path: str):
+    """Bidirectional WebSocket proxy for snapweb (/stream binary, /jsonrpc text)."""
+    await ws.accept()
+    target_url = f'{SNAPWEB_WS_BASE}/{ws_path}'
+    if ws.url.query:
+        target_url = f'{target_url}?{ws.url.query}'
+
+    try:
+        async with websockets.connect(target_url, max_size=None) as upstream:
+            async def client_to_upstream():
+                while True:
+                    msg = await ws.receive()
+                    if msg['type'] == 'websocket.disconnect':
+                        break
+                    if msg.get('text') is not None:
+                        await upstream.send(msg['text'])
+                    elif msg.get('bytes') is not None:
+                        await upstream.send(msg['bytes'])
+
+            async def upstream_to_client():
+                async for data in upstream:
+                    if isinstance(data, bytes):
+                        await ws.send_bytes(data)
+                    else:
+                        await ws.send_text(data)
+
+            t1 = asyncio.create_task(client_to_upstream())
+            t2 = asyncio.create_task(upstream_to_client())
+            done, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            for task in done:
+                exc = task.exception()
+                if exc and not isinstance(exc, (WebSocketDisconnect, websockets.ConnectionClosed)):
+                    logger.warning('snapweb WS proxy task error (%s): %s', ws_path, exc)
+    except Exception as e:
+        logger.warning('snapweb WS proxy failed (%s): %s', ws_path, e)
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
+async def _proxy_snapweb_http(path: str, request: Request):
+    """HTTP reverse proxy for snapweb assets and POST /jsonrpc."""
+    target_url = f'{SNAPWEB_HTTP_BASE}/{path}'
+    if request.url.query:
+        target_url = f'{target_url}?{request.url.query}'
+
+    fwd_headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in _HOP_BY_HOP_HEADERS
     }
+    body = await request.body()
+    try:
+        upstream_resp = await app.state.http_client.request(
+            method=request.method,
+            url=target_url,
+            headers=fwd_headers,
+            content=body if body else None,
+        )
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f'snapserver unavailable: {e}')
+
+    resp_headers = {
+        k: v for k, v in upstream_resp.headers.items()
+        if k.lower() not in _HOP_BY_HOP_HEADERS
+    }
+    return Response(
+        content=upstream_resp.content,
+        status_code=upstream_resp.status_code,
+        headers=resp_headers,
+    )
+
+
+# snapweb v0.9.3 connects to root-relative /jsonrpc and /stream on location.host
+@app.websocket('/jsonrpc')
+async def snapweb_root_jsonrpc_ws(ws: WebSocket):
+    await _proxy_snapweb_ws(ws, 'jsonrpc')
+
+
+@app.websocket('/stream')
+async def snapweb_root_stream_ws(ws: WebSocket):
+    await _proxy_snapweb_ws(ws, 'stream')
+
+
+@app.post('/jsonrpc')
+async def snapweb_root_jsonrpc_http(request: Request):
+    return await _proxy_snapweb_http('jsonrpc', request)
+
+
+@app.websocket('/snapweb/{ws_path:path}')
+async def snapweb_ws_proxy(ws: WebSocket, ws_path: str):
+    await _proxy_snapweb_ws(ws, ws_path)
+
+
+@app.api_route('/snapweb/{path:path}', methods=['GET', 'POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS'])
+async def snapweb_http_proxy(path: str, request: Request):
+    return await _proxy_snapweb_http(path, request)
 
 
 class SnapcastVolume(BaseModel):
@@ -977,6 +1100,7 @@ async def ws_radio(ws: WebSocket):
     radio = app.state.radio
     if radio.active:
         await ws.send_json(radio.now_playing())
+    await ws.send_json({'type': 'snapcast', **app.state.snapcast.status_payload()})
     try:
         while True:
             await ws.receive_text()
