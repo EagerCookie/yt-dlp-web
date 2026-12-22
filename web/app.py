@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 import httpx
 import websockets
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -257,6 +257,7 @@ async def lifespan(app: FastAPI):
     app.state.http_client = httpx.AsyncClient(timeout=30.0)
 
     # SnapCast integration (persistent WS JSON-RPC + FIFO writer)
+    logger.info('Starting yt-dlp-web v%s', APP_VERSION)
     snapcast = SnapcastManager()
 
     async def on_snapcast_update(payload: dict):
@@ -287,6 +288,27 @@ app = FastAPI(title='yt-dlp Web', lifespan=lifespan)
 
 static_dir = os.path.join(os.path.dirname(__file__), 'static')
 app.mount('/static', StaticFiles(directory=static_dir), name='static')
+
+_version_file = os.path.join(os.path.dirname(__file__), 'VERSION')
+try:
+    with open(_version_file, 'r', encoding='utf-8') as _vf:
+        APP_VERSION = _vf.read().strip() or '0.0.0'
+except OSError:
+    APP_VERSION = '0.0.0'
+
+_index_path = os.path.join(static_dir, 'index.html')
+
+
+def _serve_index() -> HTMLResponse:
+    """Serve index.html with no-cache headers and ?v=APP_VERSION cache-busting."""
+    with open(_index_path, 'r', encoding='utf-8') as f:
+        html = f.read()
+    for asset in ('/static/style.css', '/static/snapclient.js', '/static/app.js'):
+        html = html.replace(f'"{asset}"', f'"{asset}?v={APP_VERSION}"')
+    return HTMLResponse(
+        content=html,
+        headers={'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'},
+    )
 
 
 # --- Request models ---
@@ -348,22 +370,22 @@ class PlaylistReorder(BaseModel):
 
 @app.get('/')
 async def index():
-    return FileResponse(os.path.join(static_dir, 'index.html'))
+    return _serve_index()
 
 
 @app.get('/library')
 async def library():
-    return FileResponse(os.path.join(static_dir, 'index.html'))
+    return _serve_index()
 
 
 @app.get('/playlists')
 async def playlists_page():
-    return FileResponse(os.path.join(static_dir, 'index.html'))
+    return _serve_index()
 
 
 @app.get('/settings')
 async def settings_page():
-    return FileResponse(os.path.join(static_dir, 'index.html'))
+    return _serve_index()
 
 
 @app.get('/api/version')
@@ -371,7 +393,10 @@ async def get_version():
     import yt_dlp.version
     current = yt_dlp.version.__version__
     latest = await _get_latest_ytdlp_version()
-    result = {'yt_dlp_version': current}
+    result = {
+        'app_version': APP_VERSION,
+        'yt_dlp_version': current,
+    }
     if latest and latest != current:
         result['latest_version'] = latest
     return result

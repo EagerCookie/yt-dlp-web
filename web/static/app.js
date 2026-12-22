@@ -2825,7 +2825,8 @@ async function loadVersion() {
         const resp = await fetch('/api/version');
         if (resp.ok) {
             const data = await resp.json();
-            let text = `yt-dlp ${data.yt_dlp_version}`;
+            const appVer = data.app_version ? `yt-dlp-web v${data.app_version} · ` : '';
+            let text = `${appVer}yt-dlp ${data.yt_dlp_version}`;
             if (data.latest_version) {
                 text += ` (update available: ${data.latest_version})`;
                 $('version-info').classList.add('version-update');
@@ -2833,6 +2834,10 @@ async function loadVersion() {
                 $('version-info').classList.remove('version-update');
             }
             $('version-info').textContent = text;
+            const settingsVer = $('settings-app-version');
+            if (settingsVer && data.app_version) {
+                settingsVer.textContent = `v${data.app_version}`;
+            }
         }
     } catch (e) {
         console.error('Failed to load version', e);
