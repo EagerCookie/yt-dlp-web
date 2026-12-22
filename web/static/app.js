@@ -2492,6 +2492,7 @@ state.settings = {
     snapcastMode: localStorage.getItem('snapcast_player_mode') || 'inline',
     snapcastClientName: localStorage.getItem('snapcast_client_name') || `Browser (${navigator.platform || 'web'})`,
     snapcastDebug: localStorage.getItem('snapcast_debug') === 'true',
+    snapcastLatencyMs: parseInt(localStorage.getItem('snapcast_manual_latency_ms') || '0', 10) || 0,
 };
 
 state.snapcast = {
@@ -2508,6 +2509,7 @@ function _getSnapClient() {
         _snapClient = new SnapClient({
             clientName: state.settings.snapcastClientName,
             debug: state.settings.snapcastDebug,
+            manualLatencyMs: state.settings.snapcastLatencyMs,
         });
         _snapClient.onStateChange = () => {
             updateSyncUI();
@@ -2557,6 +2559,8 @@ function renderSettingsView() {
 
     const debugCheck = $('settings-snap-debug');
     if (debugCheck) debugCheck.checked = state.settings.snapcastDebug;
+
+    _updateLatencyUI();
 
     const badge = $('settings-snapcast-status');
     if (badge) {
@@ -2706,6 +2710,38 @@ function setSnapcastDebug(enabled) {
     }
 }
 
+function _formatLatencyMs(ms) {
+    return `${ms > 0 ? '+' : ''}${ms} ms`;
+}
+
+function _updateLatencyUI() {
+    const ms = state.settings.snapcastLatencyMs;
+    const slider = $('sync-latency-slider');
+    if (slider) slider.value = Math.max(-300, Math.min(300, ms));
+    const valBtn = $('sync-latency-val');
+    if (valBtn) {
+        valBtn.textContent = _formatLatencyMs(ms);
+        valBtn.classList.toggle('active', ms !== 0);
+    }
+    const settingsInput = $('settings-snap-latency');
+    if (settingsInput) settingsInput.value = ms;
+}
+
+function setSnapcastManualLatency(value) {
+    const parsed = parseInt(value, 10);
+    const ms = Number.isFinite(parsed) ? Math.max(-500, Math.min(500, parsed)) : 0;
+    state.settings.snapcastLatencyMs = ms;
+    localStorage.setItem('snapcast_manual_latency_ms', String(ms));
+    if (_snapClient) {
+        _snapClient.setManualLatency(ms);
+    }
+    _updateLatencyUI();
+}
+
+function nudgeSnapcastLatency(delta) {
+    setSnapcastManualLatency(state.settings.snapcastLatencyMs + delta);
+}
+
 function openSnapcastPlayer() {
     toggleSyncPanel();
 }
@@ -2723,6 +2759,7 @@ function toggleSyncPanel() {
         }
         section.hidden = false;
         _applySyncPanelMode();
+        _updateLatencyUI();
         updateSyncUI();
         // One-shot cache fetch; ongoing updates arrive via /ws/radio push events.
         loadSnapcastStatus();

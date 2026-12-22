@@ -259,6 +259,19 @@
                                    onchange="saveSnapcastClientName(this.value)">
                         </div>
 
+                        <div class="settings-row">
+                            <div>
+                                <label class="settings-label" for="settings-snap-latency">Manual latency offset <span class="settings-pill">Experimental</span></label>
+                                <div class="settings-hint">Fine-tune this browser only (-500 to +500 ms) to eliminate slight echo. Negative = earlier, positive = later.</div>
+                            </div>
+                            <div class="settings-latency-ctrl">
+                                <input type="number" class="settings-input settings-input-num" id="settings-snap-latency"
+                                       min="-500" max="500" step="1" value="0"
+                                       onchange="setSnapcastManualLatency(this.value)">
+                                <button type="button" class="btn-sm" onclick="setSnapcastManualLatency(0)">Reset</button>
+                            </div>
+                        </div>
+
                         <div class="settings-row settings-row-check">
                             <label class="settings-check">
                                 <input type="checkbox" id="settings-snap-debug" onchange="setSnapcastDebug(this.checked)">
@@ -416,6 +429,14 @@
                                 <input type="range" class="volume-slider sync-volume" id="sync-volume" min="0" max="100" value="100" step="1"
                                        oninput="onLocalSyncVolumeInput(this.value)" title="Browser client volume">
                                 <button class="sync-mute-btn" id="sync-mute-btn" onclick="toggleLocalSyncMute()" title="Mute">&#128266;</button>
+                            </div>
+                            <div class="sync-latency-row" title="Experimental local latency offset to reduce echo (negative = earlier, positive = later)">
+                                <span class="sync-latency-label">Delay</span>
+                                <button type="button" class="sync-nudge-btn" onclick="nudgeSnapcastLatency(-5)" title="-5 ms">&minus;5</button>
+                                <input type="range" class="volume-slider sync-latency-slider" id="sync-latency-slider" min="-300" max="300" value="0" step="1"
+                                       oninput="setSnapcastManualLatency(this.value)">
+                                <button type="button" class="sync-nudge-btn" onclick="nudgeSnapcastLatency(5)" title="+5 ms">+5</button>
+                                <button type="button" class="sync-latency-val" id="sync-latency-val" onclick="setSnapcastManualLatency(0)" title="Click to reset to 0 ms">0 ms</button>
                             </div>
                         </div>
                         <div class="sync-clients" id="sync-clients"></div>

@@ -757,6 +757,7 @@ class SnapClient {
         this._audioBufferCount = 3;
         this._bufferMs = 1000;
         this._latency = 0;
+        this._manualLatencyMs = this._clampLatency(options.manualLatencyMs);
 
         this._autoReconnect = false;
         this._reconnectUrl = null;
@@ -777,16 +778,31 @@ class SnapClient {
     get volume() { return this._volume; }
     get muted() { return this._muted; }
     get bufferMs() { return this._bufferMs; }
+    get manualLatencyMs() { return this._manualLatencyMs; }
     get sampleFormat() { return this._sampleFormat; }
     set onStateChange(fn) { this._onStateChange = fn; }
     set onSettingsChange(fn) { this._onSettingsChange = fn; }
 
-    configure({ clientName, debug } = {}) {
+    _clampLatency(ms) {
+        const val = parseFloat(ms);
+        if (!Number.isFinite(val)) return 0;
+        return Math.max(-500, Math.min(500, Math.round(val)));
+    }
+
+    setManualLatency(ms) {
+        this._manualLatencyMs = this._clampLatency(ms);
+        this._log('Manual latency offset:', this._manualLatencyMs, 'ms');
+    }
+
+    configure({ clientName, debug, manualLatencyMs } = {}) {
         if (typeof clientName === 'string' && clientName.trim()) {
             this._clientName = clientName.trim();
         }
         if (typeof debug === 'boolean') {
             this._debug = debug;
+        }
+        if (manualLatencyMs !== undefined) {
+            this._manualLatencyMs = this._clampLatency(manualLatencyMs);
         }
     }
 
@@ -1100,7 +1116,8 @@ class SnapClient {
             this._bufferFrameCount,
             this._sampleFormat.rate
         );
-        const playTimeMs = (this._playTime + this._latency) * 1000 - this._bufferMs;
+        // Positive manualLatencyMs delays playback later; negative advances it earlier.
+        const playTimeMs = (this._playTime + this._latency) * 1000 - this._bufferMs - this._manualLatencyMs;
         const rate = this._stream.getNextBuffer(buffer, playTimeMs);
 
         const source = this._ctx.createBufferSource();
