@@ -359,6 +359,10 @@
 
     <!-- Radio bar (fixed, above player bar) -->
     <div id="radio-bar" class="radio-bar" hidden>
+        <div class="radio-seek-bar" id="radio-seek-bar" onclick="event.stopPropagation()" hidden>
+            <input type="range" id="radio-seek-slider" class="radio-seek-slider" min="0" max="100" value="0" step="1"
+                   oninput="onRadioSeekInput(this.value)" onchange="onRadioSeekCommit(this.value)" title="Seek in track">
+        </div>
         <div class="radio-bar-main" onclick="toggleRadioPanel()">
             <div class="radio-indicator">
                 <span class="radio-live-dot"></span>

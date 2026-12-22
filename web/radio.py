@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import random
+import time
 
 DOWNLOAD_DIR = os.environ.get('DOWNLOAD_DIR', '/downloads')
 CHUNK_SIZE = 4096
@@ -30,6 +31,9 @@ class RadioEngine:
         self._lock: asyncio.Lock = asyncio.Lock()
         self._on_track_change = None  # callback: async def(now_playing: dict)
         self._snapcast = None  # SnapcastManager instance (injected from app.py)
+        self._current_offset: float = 0.0
+        self._track_start_ts: float = 0.0
+        self._pending_seek: float | None = None
 
     def set_snapcast(self, manager):
         """Inject SnapcastManager for synchronized playback."""
@@ -68,11 +72,26 @@ class RadioEngine:
         self._order.insert(self._order_pos, index)
         self._skip_event.set()
 
-    async def restart_current(self):
-        """Restart the current track (e.g. after SnapCast sample rate change)."""
+    async def seek(self, position: float):
+        """Seek within the currently playing track (restarts FFmpeg with -ss)."""
         if not self._running or self.current_index < 0:
             return
-        await self.jump_to(self.current_index)
+        item = self.items[self.current_index]
+        dur = item.get('duration')
+        target = max(0.0, float(position))
+        if dur and dur > 1:
+            target = min(target, float(dur) - 1.0)
+        self._pending_seek = target
+        # Avoid stacking duplicate replays when seeking rapidly.
+        if self._order_pos >= len(self._order) or self._order[self._order_pos] != self.current_index:
+            self._order.insert(self._order_pos, self.current_index)
+        self._skip_event.set()
+
+    async def restart_current(self):
+        """Restart the current track at its current position (e.g. sample rate change)."""
+        if not self._running or self.current_index < 0:
+            return
+        await self.seek(self.elapsed())
 
     async def toggle_shuffle(self, shuffle: bool):
         self.shuffle = shuffle
@@ -92,6 +111,15 @@ class RadioEngine:
     def listeners(self) -> int:
         return len(self._subscribers)
 
+    def elapsed(self) -> float:
+        if not self._running or self.current_index < 0 or self._track_start_ts <= 0:
+            return 0.0
+        pos = self._current_offset + max(0.0, time.monotonic() - self._track_start_ts)
+        dur = self.items[self.current_index].get('duration')
+        if dur and dur > 0:
+            return min(pos, float(dur))
+        return pos
+
     def now_playing(self) -> dict:
         if not self._running or self.current_index < 0:
             return {}
@@ -99,6 +127,8 @@ class RadioEngine:
         return {
             'title': item.get('title') or 'Untitled',
             'duration': item.get('duration'),
+            'position': round(self.elapsed(), 1),
+            'server_time': time.time(),
             'index': self.current_index,
             'total': len(self.items),
             'playlist_id': self.playlist_id,
@@ -177,6 +207,9 @@ class RadioEngine:
         self._subscribers.clear()
         self.playlist_id = None
         self.current_index = -1
+        self._pending_seek = None
+        self._current_offset = 0.0
+        self._track_start_ts = 0.0
 
     async def _stream_loop(self):
         try:
@@ -197,13 +230,12 @@ class RadioEngine:
                 self.current_index = idx
                 item = self.items[idx]
 
-                if self._on_track_change:
-                    try:
-                        await self._on_track_change(self.now_playing())
-                    except Exception:
-                        pass
+                start_sec = 0.0
+                if self._pending_seek is not None:
+                    start_sec = self._pending_seek
+                    self._pending_seek = None
 
-                await self._feed_track(item)
+                await self._feed_track(item, start_sec=start_sec)
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -211,7 +243,7 @@ class RadioEngine:
         finally:
             self._running = False
 
-    async def _feed_track(self, item: dict):
+    async def _feed_track(self, item: dict, start_sec: float = 0.0):
         file_path = os.path.join(DOWNLOAD_DIR, item['file_name'])
         if not os.path.isfile(file_path):
             log.warning('Radio: file not found %s', file_path)
@@ -224,10 +256,11 @@ class RadioEngine:
         pcm_w: int | None = None
         pcm_transport = None
 
-        cmd = [
-            'ffmpeg', '-hide_banner', '-loglevel', 'error',
-            '-re',
-            '-threads', '1',
+        cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-re', '-threads', '1']
+        if start_sec > 0:
+            # Fast input seeking before -i so both MP3 and PCM start at the exact offset.
+            cmd.extend(['-ss', f'{start_sec:.2f}'])
+        cmd.extend([
             '-i', file_path,
             # Output 1: clean MP3 frames for HTTP /radio/stream listeners
             '-map', '0:a', '-vn',
@@ -236,7 +269,7 @@ class RadioEngine:
             '-id3v2_version', '0',
             '-f', 'mp3',
             'pipe:1',
-        ]
+        ])
         pass_fds: tuple[int, ...] = ()
 
         if use_snapcast:
@@ -275,6 +308,14 @@ class RadioEngine:
                 except OSError:
                     pass
                 pcm_w = None
+
+        self._current_offset = start_sec
+        self._track_start_ts = time.monotonic()
+        if self._on_track_change:
+            try:
+                await self._on_track_change(self.now_playing())
+            except Exception:
+                pass
 
         try:
             if pcm_r is not None:

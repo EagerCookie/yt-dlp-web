@@ -893,6 +893,19 @@ async def radio_jump(req: RadioJump):
     return {'status': 'jumping', 'index': req.index}
 
 
+class RadioSeek(BaseModel):
+    position: float
+
+
+@app.post('/api/radio/seek')
+async def radio_seek(req: RadioSeek):
+    radio = app.state.radio
+    if not radio.active:
+        raise HTTPException(status_code=400, detail='Radio is not active')
+    await radio.seek(req.position)
+    return radio.status()
+
+
 class RadioShuffle(BaseModel):
     shuffle: bool
 

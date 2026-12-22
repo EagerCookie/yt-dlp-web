@@ -2130,6 +2130,98 @@ async function pollRadioStatus() {
 
 // Poll radio status every 5s to keep listener count and track info fresh
 let _radioPollingInterval = null;
+let _radioSeekTimer = null;
+let _radioSeeking = false;
+let _radioPosBase = 0;
+let _radioPosBaseTs = 0;
+
+function _syncRadioPosition(np) {
+    if (!np || typeof np.position !== 'number') {
+        _radioPosBase = 0;
+        _radioPosBaseTs = Date.now();
+        return;
+    }
+    _radioPosBase = np.position;
+    _radioPosBaseTs = Date.now();
+}
+
+function _currentRadioPosition() {
+    const dur = state.radio.nowPlaying?.duration || 0;
+    const pos = _radioPosBase + Math.max(0, (Date.now() - _radioPosBaseTs) / 1000);
+    return dur > 0 ? Math.min(pos, dur) : pos;
+}
+
+function _updateRadioSeekUI() {
+    const bar = $('radio-seek-bar');
+    const slider = $('radio-seek-slider');
+    const durEl = $('radio-duration');
+    const np = state.radio.nowPlaying;
+    const dur = np?.duration || 0;
+
+    if (!state.radio.active || !np || !dur) {
+        if (bar) bar.hidden = true;
+        if (durEl) durEl.textContent = dur ? formatDuration(dur) : '';
+        return;
+    }
+
+    const pos = _radioSeeking && slider ? parseFloat(slider.value) : _currentRadioPosition();
+    if (bar) bar.hidden = false;
+    if (slider) {
+        slider.max = String(Math.floor(dur));
+        if (!_radioSeeking) {
+            slider.value = String(Math.floor(pos));
+        }
+    }
+    if (durEl) {
+        durEl.textContent = `${formatDuration(Math.floor(pos))} / ${formatDuration(dur)}`;
+    }
+}
+
+function startRadioSeekTimer() {
+    if (_radioSeekTimer) return;
+    _radioSeekTimer = setInterval(_updateRadioSeekUI, 500);
+}
+
+function stopRadioSeekTimer() {
+    if (_radioSeekTimer) {
+        clearInterval(_radioSeekTimer);
+        _radioSeekTimer = null;
+    }
+}
+
+function onRadioSeekInput(value) {
+    _radioSeeking = true;
+    const dur = state.radio.nowPlaying?.duration || 0;
+    const durEl = $('radio-duration');
+    if (durEl && dur > 0) {
+        durEl.textContent = `${formatDuration(Math.floor(parseFloat(value) || 0))} / ${formatDuration(dur)}`;
+    }
+}
+
+async function onRadioSeekCommit(value) {
+    const pos = Math.max(0, parseFloat(value) || 0);
+    _radioPosBase = pos;
+    _radioPosBaseTs = Date.now();
+    _radioSeeking = false;
+    _updateRadioSeekUI();
+    try {
+        const resp = await fetch('/api/radio/seek', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ position: pos }),
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (data.now_playing) {
+            state.radio.nowPlaying = data.now_playing;
+            _syncRadioPosition(data.now_playing);
+            _updateRadioSeekUI();
+        }
+    } catch (e) {
+        console.error('Failed to seek radio track', e);
+    }
+}
+
 function startRadioPolling() {
     if (_radioPollingInterval) return;
     _radioPollingInterval = setInterval(() => {
@@ -2148,17 +2240,20 @@ function updateRadioState(data) {
     state.radio.playlistId = data.playlist_id;
     state.radio.playlistName = data.playlist_name || '';
     state.radio.nowPlaying = data.now_playing;
+    _syncRadioPosition(data.now_playing);
     state.radio.listeners = data.listeners || 0;
     state.radio.shuffle = data.shuffle || false;
     updateRadioUI();
     // Start/stop polling based on radio state
     if (data.active) {
         startRadioPolling();
+        startRadioSeekTimer();
         loadSnapcastStatus();
         // Load queue if panel is open
         if (state.radio.panelOpen) loadRadioQueue();
     } else {
         stopRadioPolling();
+        stopRadioSeekTimer();
         state.radio.panelOpen = false;
         state.radio.queue = [];
     }
@@ -2178,12 +2273,13 @@ function updateRadioUI() {
         if (np) {
             $('radio-now-playing').textContent = np.title || '---';
             $('radio-track-pos').textContent = `Track ${(np.index || 0) + 1}/${np.total || '?'}`;
-            const dur = np.duration;
-            $('radio-duration').textContent = dur ? formatDuration(dur) : '';
+            _updateRadioSeekUI();
         } else {
             $('radio-now-playing').textContent = 'Waiting for listeners...';
             $('radio-track-pos').textContent = '';
             $('radio-duration').textContent = '';
+            const seekBar = $('radio-seek-bar');
+            if (seekBar) seekBar.hidden = true;
         }
         $('radio-listeners').textContent = `${state.radio.listeners} listener${state.radio.listeners !== 1 ? 's' : ''}`;
 
@@ -2247,6 +2343,7 @@ function connectRadioWS() {
                 state.radio.nowPlaying = null;
                 state.radio.queue = [];
                 state.radio.panelOpen = false;
+                stopRadioSeekTimer();
                 stopRadioListen();
                 updateRadioUI();
                 ws.close();
@@ -2254,6 +2351,7 @@ function connectRadioWS() {
                 return;
             }
             state.radio.nowPlaying = data;
+            _syncRadioPosition(data);
             updateRadioUI();
             // Reload queue when track changes
             if (state.radio.panelOpen) loadRadioQueue();
