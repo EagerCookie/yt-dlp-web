@@ -62,13 +62,21 @@
 - [x] Auto-update yt-dlp version display (check PyPI, show update indicator)
 - [ ] Fix: иконка локального воспроизведения радио не отображает актуальный статус
 - [ ] Проверка дубликатов перед загрузкой (предупреждение если URL уже скачан)
+- [ ] Убрать отладочное логирование (`console.log`) из `web/static/snapclient.js` (21 вызов `console.*`)
+- [ ] Проверить необходимость `snapweb` v0.9.3 в `Dockerfile` (UI перешёл на нативный `web/static/snapclient.js`; оставить порт 1780 как fallback или удалить установку)
+- [ ] Заменить inline-обработчики `onclick` (например, `deleteJob` в `web/static/app.js`) на `data-*` / делегирование событий
+- [ ] При слиянии `sync-snapcast` упорядочить историю (squash мелких debug/fix-коммитов по `snapclient.js`)
+
+## Bugs
+- [ ] Удаление дубликата удаляет общий файл с диска, оставляя первую запись в БД: при повторном скачивании одного видео создаются две записи с одинаковым `file_path` (шаблон `%(title)s [%(id)s].%(ext)s`, `overwrites: False` в `web/tasks.py`). При удалении любой из них `remove_download` / `bulk_delete_endpoint` (`web/app.py`) удаляют физический файл без проверки, ссылаются ли на него другие записи в таблице `downloads`
+- [ ] `bulk_delete` (`web/models.py`) выбирает только `file_path` без `thumbnail`, поэтому `_remove_thumbnail()` в `bulk_delete_endpoint` (`web/app.py`) не удаляет миниатюры при массовом удалении
 
 ## Synchronized Playback
 - [x] Branch `sync-snapcast`: SnapCast integration
   - Multi-room synchronized audio playback (~20ms accuracy)
   - SnapCast server managed within Docker container (snapserver + snapweb)
-  - Named pipe `/tmp/snapfifo` feeds MP3 chunks to snapserver
-  - snapweb browser client on port 1780
+  - Named pipe `/tmp/snapfifo` feeds PCM (`44100:16:2`) chunks to snapserver (`codec = pcm` in `snapserver.conf`; MP3 unsupported in v0.31)
+  - Native browser client (`web/static/snapclient.js`) replaces embedded `snapweb` iframe; `snapweb` v0.9.3 still served on port 1780
   - Client list with volume/mute controls in radio panel
   - JSON-RPC proxy for snapserver API
 - [ ] Branch `sync-opensound`: OpenSound integration
