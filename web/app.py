@@ -58,7 +58,12 @@ logger = logging.getLogger('yt-dlp-web')
 CLEANUP_HOURS = int(os.environ.get('CLEANUP_AFTER_HOURS', '0'))
 
 from web.radio import RadioEngine  # noqa: E402
-from web.snapcast import SnapcastManager  # noqa: E402
+from web.snapcast import (  # noqa: E402
+    INLINE_CODECS,
+    SUPPORTED_CODECS,
+    SUPPORTED_SAMPLE_RATES,
+    SnapcastManager,
+)
 
 
 def _remove_thumbnail(row: dict) -> None:
@@ -353,6 +358,11 @@ async def library():
 
 @app.get('/playlists')
 async def playlists_page():
+    return FileResponse(os.path.join(static_dir, 'index.html'))
+
+
+@app.get('/settings')
+async def settings_page():
     return FileResponse(os.path.join(static_dir, 'index.html'))
 
 
@@ -1051,6 +1061,40 @@ async def snapcast_set_mute(req: SnapcastMute):
         raise HTTPException(status_code=400, detail='SnapCast is not enabled')
     await sc.set_client_mute(req.client_id, req.muted)
     return {'status': 'ok'}
+
+
+class SnapcastServerSettingsRequest(BaseModel):
+    codec: str = 'flac'
+    sample_rate: int = 44100
+    buffer_ms: int = 1000
+    chunk_ms: int = 20
+    send_to_muted: bool = False
+
+
+@app.get('/api/snapcast/settings')
+async def snapcast_get_settings():
+    sc = app.state.snapcast
+    return {
+        'settings': sc.get_server_settings(),
+        'supported_codecs': list(SUPPORTED_CODECS),
+        'inline_codecs': list(INLINE_CODECS),
+        'supported_sample_rates': list(SUPPORTED_SAMPLE_RATES),
+    }
+
+
+@app.put('/api/snapcast/settings')
+async def snapcast_update_settings(req: SnapcastServerSettingsRequest):
+    sc = app.state.snapcast
+    try:
+        result = await sc.save_and_apply_server_settings(req.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Restart current track immediately if PCM sample rate changed during playback.
+    if result.get('sample_rate_changed') and app.state.radio.active:
+        await app.state.radio.restart_current()
+
+    return result
 
 
 # --- WebSocket endpoints ---

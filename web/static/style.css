@@ -2110,6 +2110,195 @@ body.player-active .main-content {
     flex-shrink: 0;
 }
 
+.sync-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sync-settings-btn {
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    font-size: 14px;
+    cursor: pointer;
+    padding: 0 4px;
+    line-height: 1;
+}
+
+.sync-settings-btn:hover {
+    color: var(--text);
+}
+
+.sync-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.sync-codec-badge {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.4px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: rgba(59, 130, 246, 0.18);
+    color: var(--accent);
+}
+
+.sync-iframe {
+    width: 100%;
+    height: 280px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px;
+    background: #111;
+}
+
+/* ===== Settings View ===== */
+
+.settings-card {
+    margin-bottom: 16px;
+}
+
+.settings-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+
+.settings-card-header h2 {
+    font-size: 16px;
+    font-weight: 600;
+    margin: 0;
+}
+
+.settings-desc {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin: 0 0 16px;
+}
+
+.settings-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(239, 68, 68, 0.15);
+    color: var(--error);
+}
+
+.settings-badge-online {
+    background: rgba(34, 197, 94, 0.15);
+    color: var(--success);
+}
+
+.settings-badge-muted {
+    background: var(--surface2);
+    color: var(--text-muted);
+}
+
+.settings-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.settings-row-check {
+    justify-content: flex-start;
+}
+
+.settings-actions {
+    justify-content: flex-start;
+}
+
+.settings-label {
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.settings-hint {
+    font-size: 12px;
+    color: var(--text-muted);
+    margin-top: 4px;
+    line-height: 1.4;
+}
+
+.settings-input {
+    width: 240px;
+    max-width: 100%;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: var(--surface2);
+    color: var(--text);
+    font-size: 13px;
+}
+
+.settings-input-num {
+    width: 120px;
+}
+
+.settings-hint-warn {
+    color: #f59e0b;
+}
+
+.settings-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.settings-check input[type="checkbox"] {
+    accent-color: var(--accent);
+}
+
+.segmented-control {
+    display: inline-flex;
+    background: var(--surface2);
+    border-radius: 6px;
+    padding: 3px;
+    gap: 2px;
+}
+
+.seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: 4px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.seg-btn:hover {
+    color: var(--text);
+}
+
+.seg-btn.active {
+    background: var(--accent);
+    color: #fff;
+}
+
+.settings-pill {
+    font-size: 11px;
+    color: var(--text-muted);
+    background: var(--surface2);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
 /* ===== Responsive ===== */
 
 @media (max-width: 900px) {

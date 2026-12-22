@@ -176,6 +176,7 @@ function navigateTo(view) {
     $('view-home').hidden = view !== 'home';
     $('view-library').hidden = view !== 'library';
     $('view-playlists').hidden = view !== 'playlists';
+    $('view-settings').hidden = view !== 'settings';
 
     // Update nav buttons
     document.querySelectorAll('.nav-btn[data-view]').forEach(btn => {
@@ -183,21 +184,29 @@ function navigateTo(view) {
     });
 
     // Update URL
-    const url = view === 'library' ? '/library' : view === 'playlists' ? '/playlists' : '/';
+    const url = view === 'library' ? '/library'
+        : view === 'playlists' ? '/playlists'
+        : view === 'settings' ? '/settings'
+        : '/';
     history.pushState({ view }, '', url);
 
-    // Load data on first visit
+    // Load data on visit
     if (view === 'library' && state.library.items.length === 0) {
         loadLibrary();
     }
     if (view === 'playlists' && state.playlists.items.length === 0) {
         loadPlaylists();
     }
+    if (view === 'settings') {
+        renderSettingsView();
+        loadSnapcastStatus();
+        loadSnapcastServerSettings();
+    }
 }
 
 function initRouter() {
     const path = location.pathname;
-    const viewMap = { '/library': 'library', '/playlists': 'playlists' };
+    const viewMap = { '/library': 'library', '/playlists': 'playlists', '/settings': 'settings' };
     const initialView = viewMap[path] || 'home';
 
     if (initialView !== 'home') {
@@ -205,11 +214,17 @@ function initRouter() {
         $('view-home').hidden = true;
         $('view-library').hidden = initialView !== 'library';
         $('view-playlists').hidden = initialView !== 'playlists';
+        $('view-settings').hidden = initialView !== 'settings';
         document.querySelectorAll('.nav-btn[data-view]').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.view === initialView);
         });
         if (initialView === 'library') loadLibrary();
         if (initialView === 'playlists') loadPlaylists();
+        if (initialView === 'settings') {
+            renderSettingsView();
+            loadSnapcastStatus();
+            loadSnapcastServerSettings();
+        }
     }
 
     window.addEventListener('popstate', (e) => {
@@ -218,11 +233,17 @@ function initRouter() {
         $('view-home').hidden = view !== 'home';
         $('view-library').hidden = view !== 'library';
         $('view-playlists').hidden = view !== 'playlists';
+        $('view-settings').hidden = view !== 'settings';
         document.querySelectorAll('.nav-btn[data-view]').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.view === view);
         });
         if (view === 'library') loadLibrary();
         if (view === 'playlists') loadPlaylists();
+        if (view === 'settings') {
+            renderSettingsView();
+            loadSnapcastStatus();
+            loadSnapcastServerSettings();
+        }
     });
 }
 
@@ -2195,12 +2216,16 @@ function updateRadioUI() {
     } else {
         bar.hidden = true;
         document.body.classList.remove('radio-active');
-        // Close sync panel if open
+        // Close sync panel & stop active sync playback
         if (_syncPanelOpen) {
             _syncPanelOpen = false;
             const section = $('sync-section');
             if (section) section.hidden = true;
         }
+        if (_snapClient && _snapClient.connected) {
+            _snapClient.disconnect();
+        }
+        _unloadSnapwebIframe();
     }
 }
 
@@ -2363,7 +2388,13 @@ function copyRadioUrl() {
     }).catch(() => {});
 }
 
-// --- SnapCast: Server Control (push via /ws/radio) & Snapweb Link ---
+// --- Settings & SnapCast Sync Player (inline FLAC client / snapweb iframe) ---
+
+state.settings = {
+    snapcastMode: localStorage.getItem('snapcast_player_mode') || 'inline',
+    snapcastClientName: localStorage.getItem('snapcast_client_name') || `Browser (${navigator.platform || 'web'})`,
+    snapcastDebug: localStorage.getItem('snapcast_debug') === 'true',
+};
 
 state.snapcast = {
     enabled: false,
@@ -2371,6 +2402,211 @@ state.snapcast = {
 };
 
 let _syncPanelOpen = false;
+let _snapClient = null;
+let _localVolDebounce = null;
+
+function _getSnapClient() {
+    if (!_snapClient) {
+        _snapClient = new SnapClient({
+            clientName: state.settings.snapcastClientName,
+            debug: state.settings.snapcastDebug,
+        });
+        _snapClient.onStateChange = () => {
+            updateSyncUI();
+            updateSyncBtnState();
+        };
+        _snapClient.onSettingsChange = ({ volume, muted }) => {
+            _updateLocalVolumeUI(volume, muted);
+        };
+    }
+    return _snapClient;
+}
+
+function _unloadSnapwebIframe() {
+    const iframe = $('sync-snapweb-iframe');
+    if (iframe && iframe.getAttribute('src')) {
+        iframe.src = 'about:blank';
+        iframe.removeAttribute('src');
+    }
+}
+
+function _applySyncPanelMode() {
+    const isIframe = state.settings.snapcastMode === 'iframe';
+    const inlineEl = $('sync-inline-container');
+    const iframeEl = $('sync-iframe-container');
+    if (inlineEl) inlineEl.hidden = isIframe;
+    if (iframeEl) iframeEl.hidden = !isIframe;
+
+    if (isIframe && _syncPanelOpen) {
+        const iframe = $('sync-snapweb-iframe');
+        if (iframe && !iframe.getAttribute('src')) {
+            iframe.src = '/snapweb/';
+        }
+    } else {
+        _unloadSnapwebIframe();
+    }
+}
+
+function renderSettingsView() {
+    const isInline = state.settings.snapcastMode !== 'iframe';
+    const inlineBtn = $('mode-btn-inline');
+    const iframeBtn = $('mode-btn-iframe');
+    if (inlineBtn) inlineBtn.classList.toggle('active', isInline);
+    if (iframeBtn) iframeBtn.classList.toggle('active', !isInline);
+
+    const nameInput = $('settings-snap-name');
+    if (nameInput) nameInput.value = state.settings.snapcastClientName;
+
+    const debugCheck = $('settings-snap-debug');
+    if (debugCheck) debugCheck.checked = state.settings.snapcastDebug;
+
+    const badge = $('settings-snapcast-status');
+    if (badge) {
+        badge.textContent = state.snapcast.enabled ? 'Online' : 'Offline';
+        badge.classList.toggle('settings-badge-online', state.snapcast.enabled);
+    }
+}
+
+function setSnapcastMode(mode) {
+    if (mode !== 'inline' && mode !== 'iframe') return;
+    if (state.settings.snapcastMode === mode) return;
+    state.settings.snapcastMode = mode;
+    localStorage.setItem('snapcast_player_mode', mode);
+
+    // Stop previous player mode so two streams never play simultaneously.
+    if (mode === 'iframe' && _snapClient && _snapClient.connected) {
+        _snapClient.disconnect();
+    } else if (mode === 'inline') {
+        _unloadSnapwebIframe();
+    }
+
+    renderSettingsView();
+    _applySyncPanelMode();
+    updateSyncUI();
+    updateSyncBtnState();
+    updateSnapServerHints();
+}
+
+let _snapServerSettingsLoaded = false;
+
+async function loadSnapcastServerSettings() {
+    try {
+        const resp = await fetch('/api/snapcast/settings');
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const s = data.settings || {};
+        if ($('snap-srv-codec')) $('snap-srv-codec').value = s.codec || 'flac';
+        if ($('snap-srv-rate')) $('snap-srv-rate').value = String(s.sample_rate || 44100);
+        if ($('snap-srv-buffer')) $('snap-srv-buffer').value = s.buffer_ms ?? 1000;
+        if ($('snap-srv-chunk')) $('snap-srv-chunk').value = s.chunk_ms ?? 20;
+        if ($('snap-srv-send-muted')) $('snap-srv-send-muted').checked = Boolean(s.send_to_muted);
+        _snapServerSettingsLoaded = true;
+        updateSnapServerHints();
+    } catch (e) {
+        console.error('Failed to load SnapCast server settings', e);
+    }
+}
+
+function updateSnapServerHints() {
+    const codec = $('snap-srv-codec')?.value || 'flac';
+    const rate = parseInt($('snap-srv-rate')?.value || '44100', 10);
+    const codecHint = $('snap-srv-codec-hint');
+    const rateHint = $('snap-srv-rate-hint');
+
+    if (codecHint) {
+        if (codec === 'flac') {
+            codecHint.textContent = 'Works in Inline player, Snapweb, and native clients.';
+            codecHint.classList.remove('settings-hint-warn');
+        } else if (codec === 'pcm') {
+            codecHint.textContent = 'Zero encoding latency, highest bandwidth. Works in all clients.';
+            codecHint.classList.remove('settings-hint-warn');
+        } else if (state.settings.snapcastMode === 'inline') {
+            codecHint.textContent = `${codec.toUpperCase()} is not supported by the Inline player — switch to Snapweb (iframe) or native clients.`;
+            codecHint.classList.add('settings-hint-warn');
+        } else {
+            codecHint.textContent = `${codec.toUpperCase()} is intended for Snapweb / native snapclient devices.`;
+            codecHint.classList.remove('settings-hint-warn');
+        }
+    }
+
+    if (rateHint) {
+        if (codec === 'opus' && rate !== 48000) {
+            rateHint.textContent = 'Opus natively requires 48 000 Hz — 44 100 Hz triggers resampling on snapserver.';
+            rateHint.classList.add('settings-hint-warn');
+        } else {
+            rateHint.textContent = 'PCM 16-bit stereo fed to SnapCast.';
+            rateHint.classList.remove('settings-hint-warn');
+        }
+    }
+}
+
+async function saveSnapcastServerSettings() {
+    const btn = $('snap-srv-save-btn');
+    const msgEl = $('snap-srv-save-msg');
+    const badge = $('snap-srv-save-badge');
+    const payload = {
+        codec: $('snap-srv-codec')?.value || 'flac',
+        sample_rate: parseInt($('snap-srv-rate')?.value || '44100', 10),
+        buffer_ms: parseInt($('snap-srv-buffer')?.value || '1000', 10),
+        chunk_ms: parseInt($('snap-srv-chunk')?.value || '20', 10),
+        send_to_muted: Boolean($('snap-srv-send-muted')?.checked),
+    };
+
+    if (btn) setLoading(btn, true);
+    if (msgEl) {
+        msgEl.textContent = '';
+        msgEl.classList.remove('settings-hint-warn');
+    }
+    try {
+        const resp = await fetch('/api/snapcast/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+            throw new Error(data.detail || 'Failed to save settings');
+        }
+        if (msgEl) msgEl.textContent = data.message || 'Settings saved.';
+        if (badge) {
+            badge.textContent = data.restarted ? 'Applied' : 'Saved';
+            badge.classList.toggle('settings-badge-online', Boolean(data.restarted));
+            badge.hidden = false;
+        }
+        updateSnapServerHints();
+    } catch (e) {
+        if (msgEl) {
+            msgEl.textContent = e.message;
+            msgEl.classList.add('settings-hint-warn');
+        }
+        if (badge) {
+            badge.textContent = 'Error';
+            badge.classList.remove('settings-badge-online');
+            badge.hidden = false;
+        }
+    } finally {
+        if (btn) setLoading(btn, false);
+    }
+}
+
+function saveSnapcastClientName(value) {
+    const name = (value || '').trim() || `Browser (${navigator.platform || 'web'})`;
+    state.settings.snapcastClientName = name;
+    localStorage.setItem('snapcast_client_name', name);
+    if (_snapClient) {
+        _snapClient.configure({ clientName: name });
+    }
+    const input = $('settings-snap-name');
+    if (input) input.value = name;
+}
+
+function setSnapcastDebug(enabled) {
+    state.settings.snapcastDebug = Boolean(enabled);
+    localStorage.setItem('snapcast_debug', state.settings.snapcastDebug ? 'true' : 'false');
+    if (_snapClient) {
+        _snapClient.configure({ debug: state.settings.snapcastDebug });
+    }
+}
 
 function openSnapcastPlayer() {
     toggleSyncPanel();
@@ -2382,25 +2618,104 @@ function toggleSyncPanel() {
     if (!section) return;
 
     if (_syncPanelOpen) {
-        // Ensure radio panel is open
         if (!state.radio.panelOpen) {
             state.radio.panelOpen = true;
             $('radio-panel').hidden = false;
             loadRadioQueue();
         }
         section.hidden = false;
+        _applySyncPanelMode();
+        updateSyncUI();
         // One-shot cache fetch; ongoing updates arrive via /ws/radio push events.
         loadSnapcastStatus();
     } else {
         section.hidden = true;
+        _unloadSnapwebIframe();
     }
     updateSyncBtnState();
+}
+
+function toggleSyncConnect() {
+    const client = _getSnapClient();
+    client.configure({
+        clientName: state.settings.snapcastClientName,
+        debug: state.settings.snapcastDebug,
+    });
+    if (client.connected) {
+        client.disconnect();
+    } else {
+        client.connect(wsUrl('/stream'));
+    }
+    updateSyncUI();
+}
+
+function _updateLocalVolumeUI(volume, muted) {
+    const slider = $('sync-volume');
+    if (slider) slider.value = volume;
+    const muteBtn = $('sync-mute-btn');
+    if (muteBtn) {
+        muteBtn.classList.toggle('muted', Boolean(muted));
+        muteBtn.innerHTML = muted ? '&#128263;' : '&#128266;';
+        muteBtn.title = muted ? 'Unmute' : 'Mute';
+    }
+}
+
+function onLocalSyncVolumeInput(value) {
+    const vol = parseInt(value, 10);
+    const client = _getSnapClient();
+    client.syncServerVolume(vol, client.muted);
+    if (_localVolDebounce) clearTimeout(_localVolDebounce);
+    _localVolDebounce = setTimeout(() => {
+        setSnapClientVolume(client.clientId, vol);
+    }, 120);
+}
+
+function toggleLocalSyncMute() {
+    const client = _getSnapClient();
+    const nextMuted = !client.muted;
+    client.syncServerVolume(client.volume, nextMuted);
+    toggleSnapClientMute(client.clientId, nextMuted);
+}
+
+function updateSyncUI() {
+    const statusEl = $('sync-status');
+    const codecEl = $('sync-codec');
+    const btnEl = $('sync-connect-btn');
+    const client = _snapClient;
+    const connected = Boolean(client && client.connected);
+    const playing = Boolean(client && client.playing);
+
+    if (statusEl) {
+        if (connected && playing) {
+            statusEl.textContent = 'Playing';
+            statusEl.className = 'sync-status sync-status-playing';
+        } else if (connected) {
+            statusEl.textContent = 'Connected';
+            statusEl.className = 'sync-status sync-status-connected';
+        } else {
+            statusEl.textContent = 'Disconnected';
+            statusEl.className = 'sync-status';
+        }
+    }
+    if (codecEl) {
+        if (connected && client.codec) {
+            codecEl.textContent = client.codec.toUpperCase();
+            codecEl.hidden = false;
+        } else {
+            codecEl.hidden = true;
+        }
+    }
+    if (btnEl) {
+        btnEl.textContent = connected ? 'Disconnect' : 'Connect';
+        btnEl.classList.toggle('active', connected);
+    }
 }
 
 function updateSyncBtnState() {
     const btn = $('radio-sync-btn');
     if (!btn) return;
-    btn.classList.toggle('active', _syncPanelOpen);
+    const isConnected = Boolean(_snapClient && _snapClient.connected);
+    btn.classList.toggle('active', isConnected || _syncPanelOpen);
     btn.title = _syncPanelOpen ? 'Close sync panel' : 'Open sync panel';
 }
 
@@ -2409,8 +2724,20 @@ function applySnapcastState(data) {
     state.snapcast.clients = data.clients || [];
     const syncBtn = $('radio-sync-btn');
     if (syncBtn) syncBtn.hidden = !state.snapcast.enabled;
+
+    // Keep inline client volume/mute synced with server push updates.
+    if (_snapClient) {
+        const self = state.snapcast.clients.find(c => c.id === _snapClient.clientId);
+        if (self) {
+            _snapClient.syncServerVolume(self.volume, self.muted);
+        }
+    }
+
     updateSnapcastCounter();
     renderSyncClients();
+    if (state.currentView === 'settings') {
+        renderSettingsView();
+    }
 }
 
 function updateSnapcastCounter() {

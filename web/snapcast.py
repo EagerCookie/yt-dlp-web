@@ -4,6 +4,9 @@ import asyncio
 import json
 import logging
 import os
+import shutil
+import signal
+import subprocess
 from collections.abc import Awaitable, Callable
 
 import websockets
@@ -11,16 +14,93 @@ import websockets
 log = logging.getLogger(__name__)
 
 FIFO_PATH = '/tmp/snapfifo'
+SNAPSERVER_PID_PATH = '/tmp/snapserver.pid'
 SNAPSERVER_RPC_WS = os.environ.get('SNAPSERVER_RPC_WS', 'ws://127.0.0.1:1780/jsonrpc')
+DATA_DIR = os.path.dirname(os.environ.get('DB_PATH', '/data/downloads.db')) or '/data'
+SNAPCAST_SETTINGS_PATH = os.environ.get(
+    'SNAPCAST_SETTINGS_PATH', os.path.join(DATA_DIR, 'snapcast_settings.json')
+)
+SNAPSERVER_CONF_PATH = os.environ.get(
+    'SNAPSERVER_CONF_PATH', os.path.join(DATA_DIR, 'snapserver.conf')
+)
 
-# PCM 44100 Hz, 16-bit signed stereo = 4 bytes per frame.
-SAMPLE_RATE = 44100
+SUPPORTED_CODECS = ('flac', 'pcm', 'opus', 'ogg')
+INLINE_CODECS = ('flac', 'pcm')
+SUPPORTED_SAMPLE_RATES = (44100, 48000)
+
+DEFAULT_SERVER_SETTINGS: dict = {
+    'codec': 'flac',
+    'sample_rate': 44100,
+    'buffer_ms': 1000,
+    'chunk_ms': 20,
+    'send_to_muted': False,
+}
+
+# PCM 16-bit signed stereo = 4 bytes per frame.
 FRAME_BYTES = 4
 FIFO_WRITE_CHUNK = 4096  # == Linux PIPE_BUF for atomic, frame-aligned pipe writes
-MAX_PENDING_BYTES = SAMPLE_RATE * FRAME_BYTES // 2  # 0.5 s = 88 200 bytes
-SILENCE_BYTES = SAMPLE_RATE * FRAME_BYTES // 2  # 0.5 s of silence
 
 UpdateCallback = Callable[[dict], Awaitable[None]]
+
+
+def validate_server_settings(raw: dict) -> dict:
+    """Validate and normalize SnapCast server settings to prevent bad configs."""
+    codec = str(raw.get('codec', DEFAULT_SERVER_SETTINGS['codec'])).lower().strip()
+    if codec not in SUPPORTED_CODECS:
+        raise ValueError(f'Unsupported codec: {codec}. Allowed: {", ".join(SUPPORTED_CODECS)}')
+
+    try:
+        sample_rate = int(raw.get('sample_rate', DEFAULT_SERVER_SETTINGS['sample_rate']))
+    except (TypeError, ValueError):
+        raise ValueError('sample_rate must be an integer')
+    if sample_rate not in SUPPORTED_SAMPLE_RATES:
+        raise ValueError(f'Unsupported sample_rate: {sample_rate}. Allowed: 44100, 48000')
+
+    try:
+        buffer_ms = int(raw.get('buffer_ms', DEFAULT_SERVER_SETTINGS['buffer_ms']))
+    except (TypeError, ValueError):
+        raise ValueError('buffer_ms must be an integer')
+    buffer_ms = max(200, min(5000, buffer_ms))
+
+    try:
+        chunk_ms = int(raw.get('chunk_ms', DEFAULT_SERVER_SETTINGS['chunk_ms']))
+    except (TypeError, ValueError):
+        raise ValueError('chunk_ms must be an integer')
+    chunk_ms = max(10, min(100, chunk_ms))
+
+    send_to_muted = bool(raw.get('send_to_muted', DEFAULT_SERVER_SETTINGS['send_to_muted']))
+
+    return {
+        'codec': codec,
+        'sample_rate': sample_rate,
+        'buffer_ms': buffer_ms,
+        'chunk_ms': chunk_ms,
+        'send_to_muted': send_to_muted,
+    }
+
+
+def render_snapserver_conf(settings: dict) -> str:
+    """Render a snapserver.conf string from validated settings."""
+    s = validate_server_settings(settings)
+    send_muted = 'true' if s['send_to_muted'] else 'false'
+    return (
+        '[stream]\n'
+        f"source = pipe://{FIFO_PATH}?name=Radio&sampleformat={s['sample_rate']}:16:2\n"
+        f"codec = {s['codec']}\n"
+        f"buffer = {s['buffer_ms']}\n"
+        f"chunk_ms = {s['chunk_ms']}\n"
+        f'send_to_muted = {send_muted}\n'
+        '\n'
+        '[http]\n'
+        'enabled = true\n'
+        'bind_to_address = 0.0.0.0\n'
+        'port = 1780\n'
+        'doc_root = /usr/share/snapserver/snapweb\n'
+        '\n'
+        '[server]\n'
+        'bind_to_address = 0.0.0.0\n'
+        'port = 1704\n'
+    )
 
 
 class SnapcastManager:
@@ -30,6 +110,9 @@ class SnapcastManager:
         self._fifo_fd: int | None = None
         self._fifo_buf: bytearray = bytearray()
         self._enabled: bool = False
+        self._server_settings: dict = dict(DEFAULT_SERVER_SETTINGS)
+        self._max_pending_bytes: int = self._half_second_bytes()
+        self._silence_bytes: int = self._half_second_bytes()
 
         # Persistent JSON-RPC WebSocket state
         self._rpc_id: int = 0
@@ -44,12 +127,97 @@ class SnapcastManager:
         self._clients_by_id: dict[str, dict] = {}
         self._on_update: UpdateCallback | None = None
 
+    def _half_second_bytes(self) -> int:
+        return int(self._server_settings['sample_rate']) * FRAME_BYTES // 2
+
+    @property
+    def sample_rate(self) -> int:
+        return int(self._server_settings['sample_rate'])
+
+    def get_server_settings(self) -> dict:
+        return dict(self._server_settings)
+
+    def _load_server_settings(self) -> None:
+        if os.path.exists(SNAPCAST_SETTINGS_PATH):
+            try:
+                with open(SNAPCAST_SETTINGS_PATH, 'r', encoding='utf-8') as f:
+                    loaded = json.load(f)
+                self._server_settings = validate_server_settings(loaded)
+                self._max_pending_bytes = self._half_second_bytes()
+                self._silence_bytes = self._half_second_bytes()
+            except Exception as e:
+                log.warning('Failed to load %s, using defaults: %s', SNAPCAST_SETTINGS_PATH, e)
+
+    async def save_and_apply_server_settings(self, raw: dict) -> dict:
+        """Persist settings, regenerate snapserver.conf, and restart snapserver."""
+        prev_rate = self.sample_rate
+        validated = validate_server_settings(raw)
+        conf_text = render_snapserver_conf(validated)
+
+        os.makedirs(os.path.dirname(SNAPCAST_SETTINGS_PATH) or '.', exist_ok=True)
+        with open(SNAPCAST_SETTINGS_PATH, 'w', encoding='utf-8') as f:
+            json.dump(validated, f, indent=2)
+
+        os.makedirs(os.path.dirname(SNAPSERVER_CONF_PATH) or '.', exist_ok=True)
+        with open(SNAPSERVER_CONF_PATH, 'w', encoding='utf-8') as f:
+            f.write(conf_text)
+
+        self._server_settings = validated
+        self._max_pending_bytes = self._half_second_bytes()
+        self._silence_bytes = self._half_second_bytes()
+
+        restarted, message = await self._restart_snapserver()
+        return {
+            'settings': self.get_server_settings(),
+            'sample_rate_changed': prev_rate != self.sample_rate,
+            'restarted': restarted,
+            'message': message,
+        }
+
+    async def _restart_snapserver(self) -> tuple[bool, str]:
+        snap_bin = shutil.which('snapserver')
+        if not snap_bin:
+            return False, 'Settings saved; snapserver binary not found in this environment.'
+
+        # Stop existing snapserver recorded by entrypoint.sh or previous restart.
+        if os.path.exists(SNAPSERVER_PID_PATH):
+            try:
+                with open(SNAPSERVER_PID_PATH, 'r', encoding='utf-8') as f:
+                    old_pid = int(f.read().strip())
+                os.kill(old_pid, signal.SIGTERM)
+                for _ in range(20):
+                    await asyncio.sleep(0.1)
+                    try:
+                        os.kill(old_pid, 0)
+                    except ProcessLookupError:
+                        break
+            except (ValueError, ProcessLookupError, OSError):
+                pass
+
+        try:
+            proc = subprocess.Popen(
+                [snap_bin, '-c', SNAPSERVER_CONF_PATH],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with open(SNAPSERVER_PID_PATH, 'w', encoding='utf-8') as f:
+                f.write(str(proc.pid))
+            await asyncio.sleep(0.4)
+            if proc.poll() is not None:
+                return False, f'snapserver exited immediately (code {proc.returncode}).'
+            log.info('Restarted snapserver (PID %d) with %s', proc.pid, SNAPSERVER_CONF_PATH)
+            return True, 'Settings saved and snapserver restarted.'
+        except OSError as e:
+            return False, f'Settings saved, failed to restart snapserver: {e}'
+
     def set_on_update(self, callback: UpdateCallback | None) -> None:
         """Register async callback invoked whenever SnapCast state changes."""
         self._on_update = callback
 
     async def start(self) -> None:
-        """Open the named pipe for writing and start the JSON-RPC listener."""
+        """Load persisted settings, open the FIFO, and start JSON-RPC listener."""
+        self._load_server_settings()
         if not os.path.exists(FIFO_PATH):
             log.warning('snapfifo not found at %s — SnapCast disabled', FIFO_PATH)
             return
@@ -109,12 +277,12 @@ class SnapcastManager:
         # Reset any incomplete trailing bytes (< FRAME_BYTES) so alignment stays exact
         # (we only ever write complete multiples of FRAME_BYTES to the pipe).
         self._fifo_buf.clear()
-        self._fifo_buf.extend(b'\x00' * SILENCE_BYTES)
+        self._fifo_buf.extend(b'\x00' * self._silence_bytes)
         self._drain_fifo()
 
     def _trim_pending_buf(self) -> None:
         """Bound buffered audio while dropping only complete 4-byte frames."""
-        overflow = len(self._fifo_buf) - MAX_PENDING_BYTES
+        overflow = len(self._fifo_buf) - self._max_pending_bytes
         if overflow <= 0:
             return
         drop = ((overflow + FRAME_BYTES - 1) // FRAME_BYTES) * FRAME_BYTES

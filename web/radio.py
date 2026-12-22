@@ -68,6 +68,12 @@ class RadioEngine:
         self._order.insert(self._order_pos, index)
         self._skip_event.set()
 
+    async def restart_current(self):
+        """Restart the current track (e.g. after SnapCast sample rate change)."""
+        if not self._running or self.current_index < 0:
+            return
+        await self.jump_to(self.current_index)
+
     async def toggle_shuffle(self, shuffle: bool):
         self.shuffle = shuffle
         if shuffle:
@@ -234,11 +240,12 @@ class RadioEngine:
         pass_fds: tuple[int, ...] = ()
 
         if use_snapcast:
+            pcm_rate = str(getattr(self._snapcast, 'sample_rate', 44100))
             pcm_r, pcm_w = os.pipe()
             cmd.extend([
                 # Output 2: PCM s16le from the SAME decoded stream & -re clock
                 '-map', '0:a', '-vn',
-                '-c:a', 'pcm_s16le', '-ac', '2', '-ar', '44100',
+                '-c:a', 'pcm_s16le', '-ac', '2', '-ar', pcm_rate,
                 '-f', 's16le',
                 f'pipe:{pcm_w}',
             ])

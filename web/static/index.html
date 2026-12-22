@@ -24,6 +24,10 @@
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
                     <span class="nav-label">Playlists</span>
                 </button>
+                <button class="nav-btn" data-view="settings" onclick="navigateTo('settings')" title="Settings">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>
+                    <span class="nav-label">Settings</span>
+                </button>
                 <button class="sidebar-expand-btn" onclick="toggleSidebar()" title="Expand sidebar">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
                 </button>
@@ -223,6 +227,132 @@
                     </div>
                 </div>
             </div>
+
+            <!-- View: Settings -->
+            <div id="view-settings" class="view" hidden>
+                <div class="container">
+                    <header class="library-header">
+                        <h1>Settings</h1>
+                    </header>
+
+                    <!-- SnapCast / Sync Player Settings -->
+                    <section class="card settings-card">
+                        <div class="settings-card-header">
+                            <h2>SnapCast / Sync Player</h2>
+                            <span class="settings-badge" id="settings-snapcast-status">Checking...</span>
+                        </div>
+                        <p class="settings-desc">Choose how synchronized multi-room playback is opened inside the Radio panel.</p>
+
+                        <div class="settings-row">
+                            <label class="settings-label">Player mode</label>
+                            <div class="segmented-control" role="group" aria-label="SnapCast player mode">
+                                <button type="button" class="seg-btn" id="mode-btn-inline" onclick="setSnapcastMode('inline')">Inline (Native)</button>
+                                <button type="button" class="seg-btn" id="mode-btn-iframe" onclick="setSnapcastMode('iframe')">Snapweb (iframe)</button>
+                            </div>
+                        </div>
+
+                        <div class="settings-row">
+                            <label class="settings-label" for="settings-snap-name">Browser client name</label>
+                            <input type="text" class="settings-input" id="settings-snap-name"
+                                   placeholder="Browser client name"
+                                   onchange="saveSnapcastClientName(this.value)">
+                        </div>
+
+                        <div class="settings-row settings-row-check">
+                            <label class="settings-check">
+                                <input type="checkbox" id="settings-snap-debug" onchange="setSnapcastDebug(this.checked)">
+                                <span>Enable SnapClient debug logging in browser console</span>
+                            </label>
+                        </div>
+
+                        <div class="settings-row settings-actions">
+                            <a class="btn-sm" href="/snapweb/" target="_blank" rel="noopener">Open Snapweb in new tab</a>
+                        </div>
+                    </section>
+
+                    <!-- SnapCast Server Broadcast Settings -->
+                    <section class="card settings-card">
+                        <div class="settings-card-header">
+                            <h2>SnapCast Server (Audio Quality)</h2>
+                            <span class="settings-badge settings-badge-muted" id="snap-srv-save-badge" hidden></span>
+                        </div>
+                        <p class="settings-desc">Persisted in <code>/data/snapserver.conf</code>. Applying restarts <code>snapserver</code> briefly; clients reconnect automatically.</p>
+
+                        <div class="settings-row">
+                            <div>
+                                <label class="settings-label" for="snap-srv-codec">Broadcast codec</label>
+                                <div class="settings-hint" id="snap-srv-codec-hint"></div>
+                            </div>
+                            <select class="settings-input" id="snap-srv-codec" onchange="updateSnapServerHints()">
+                                <option value="flac">FLAC (lossless, ~500–800 kbps)</option>
+                                <option value="pcm">PCM (uncompressed, ~1.4 Mbps)</option>
+                                <option value="opus">Opus (lossy, low bandwidth)</option>
+                                <option value="ogg">Ogg Vorbis (lossy)</option>
+                            </select>
+                        </div>
+
+                        <div class="settings-row">
+                            <div>
+                                <label class="settings-label" for="snap-srv-rate">Sample rate</label>
+                                <div class="settings-hint" id="snap-srv-rate-hint">PCM 16-bit stereo fed to SnapCast.</div>
+                            </div>
+                            <select class="settings-input" id="snap-srv-rate" onchange="updateSnapServerHints()">
+                                <option value="44100">44 100 Hz (CD quality)</option>
+                                <option value="48000">48 000 Hz (native for Opus)</option>
+                            </select>
+                        </div>
+
+                        <div class="settings-row">
+                            <div>
+                                <label class="settings-label" for="snap-srv-buffer">Buffer latency (ms)</label>
+                                <div class="settings-hint">Target end-to-end sync delay (200–5000 ms). Higher = more stable over Wi-Fi.</div>
+                            </div>
+                            <input type="number" class="settings-input settings-input-num" id="snap-srv-buffer"
+                                   min="200" max="5000" step="50" value="1000">
+                        </div>
+
+                        <div class="settings-row">
+                            <div>
+                                <label class="settings-label" for="snap-srv-chunk">Chunk size (ms)</label>
+                                <div class="settings-hint">Read chunk sent to encoder (10–100 ms, default 20).</div>
+                            </div>
+                            <input type="number" class="settings-input settings-input-num" id="snap-srv-chunk"
+                                   min="10" max="100" step="2" value="20">
+                        </div>
+
+                        <div class="settings-row settings-row-check">
+                            <label class="settings-check">
+                                <input type="checkbox" id="snap-srv-send-muted">
+                                <span>Keep sending audio stream to muted clients</span>
+                            </label>
+                        </div>
+
+                        <div class="settings-row settings-actions">
+                            <button type="button" class="btn-primary" id="snap-srv-save-btn" onclick="saveSnapcastServerSettings()">Save &amp; Apply</button>
+                            <span class="settings-hint" id="snap-srv-save-msg"></span>
+                        </div>
+                    </section>
+
+                    <!-- Additional Settings / yt-dlp (placeholder for upcoming options) -->
+                    <section class="card settings-card">
+                        <div class="settings-card-header">
+                            <h2>yt-dlp &amp; Downloads</h2>
+                            <span class="settings-badge settings-badge-muted">Planned</span>
+                        </div>
+                        <p class="settings-desc">Additional options for downloads and authentication.</p>
+
+                        <div class="settings-placeholder">
+                            <div class="settings-row">
+                                <div>
+                                    <div class="settings-label">Browser cookies (<code>cookies.txt</code>)</div>
+                                    <div class="settings-hint">For age-restricted or member-only YouTube videos that require an authenticated browser session. Not yet configurable from UI.</div>
+                                </div>
+                                <span class="settings-pill">Coming soon</span>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -259,17 +389,37 @@
             </div>
             <div class="radio-queue" id="radio-queue"></div>
 
-            <!-- SnapCast: client controls + link to official snapweb -->
+            <!-- SnapCast: mode-switchable inline client or embedded snapweb iframe -->
             <div id="sync-section" class="sync-section" hidden>
                 <div class="radio-panel-header">
                     <span>Sync Player</span>
-                    <button class="sync-close-btn" onclick="toggleSyncPanel()" title="Close">&times;</button>
+                    <div class="sync-header-actions">
+                        <button class="sync-settings-btn" onclick="navigateTo('settings')" title="Sync settings">&#9881;</button>
+                        <button class="sync-close-btn" onclick="toggleSyncPanel()" title="Close">&times;</button>
+                    </div>
                 </div>
                 <div class="sync-body">
-                    <div class="sync-local">
-                        <a class="btn-sm sync-connect-btn" href="/snapweb/" target="_blank" rel="noopener">Open Snapweb</a>
+                    <!-- Inline native client (FLAC via libflac.js WASM) -->
+                    <div id="sync-inline-container">
+                        <div class="sync-local">
+                            <div class="sync-status-row">
+                                <span class="sync-status" id="sync-status">Disconnected</span>
+                                <span class="sync-codec-badge" id="sync-codec" hidden></span>
+                            </div>
+                            <div class="sync-local-controls">
+                                <button class="btn-sm sync-connect-btn" id="sync-connect-btn" onclick="toggleSyncConnect()">Connect</button>
+                                <input type="range" class="volume-slider sync-volume" id="sync-volume" min="0" max="100" value="100" step="1"
+                                       oninput="onLocalSyncVolumeInput(this.value)" title="Browser client volume">
+                                <button class="sync-mute-btn" id="sync-mute-btn" onclick="toggleLocalSyncMute()" title="Mute">&#128266;</button>
+                            </div>
+                        </div>
+                        <div class="sync-clients" id="sync-clients"></div>
                     </div>
-                    <div class="sync-clients" id="sync-clients"></div>
+
+                    <!-- Embedded official snapweb iframe -->
+                    <div id="sync-iframe-container" hidden>
+                        <iframe id="sync-snapweb-iframe" class="sync-iframe" allow="autoplay"></iframe>
+                    </div>
                 </div>
             </div>
         </div>
@@ -357,6 +507,9 @@
         </div>
     </div>
 
+    <script>window.FLAC_SCRIPT_LOCATION = '/static/vendor/';</script>
+    <script src="/static/vendor/libflac.min.wasm.js"></script>
+    <script src="/static/snapclient.js"></script>
     <script src="/static/app.js"></script>
 </body>
 </html>
