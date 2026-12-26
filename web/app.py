@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import websockets
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -47,9 +47,13 @@ from web.models import (
 from web.tasks import (
     DOWNLOAD_DIR,
     FORMAT_PRESETS,
+    delete_cookies_file,
     executor,
     extract_info_only,
+    get_ytdlp_settings_status,
     run_download,
+    save_cookies_text,
+    save_ytdlp_settings,
 )
 
 logging.basicConfig(level=logging.INFO)
@@ -1140,6 +1144,58 @@ async def snapcast_update_settings(req: SnapcastServerSettingsRequest):
         await app.state.radio.restart_current()
 
     return result
+
+
+# --- yt-dlp runtime authentication / cookies settings ---
+
+class YtdlpSettingsRequest(BaseModel):
+    cookies_mode: str = 'none'
+    cookies_from_browser: str = ''
+    cookies_browser_profile: str = ''
+
+
+class YtdlpCookiesTextRequest(BaseModel):
+    content: str
+
+
+@app.get('/api/ytdlp/settings')
+async def ytdlp_get_settings():
+    return get_ytdlp_settings_status()
+
+
+@app.put('/api/ytdlp/settings')
+async def ytdlp_update_settings(req: YtdlpSettingsRequest):
+    try:
+        save_ytdlp_settings(req.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return get_ytdlp_settings_status()
+
+
+@app.post('/api/ytdlp/cookies/text')
+async def ytdlp_upload_cookies_text(req: YtdlpCookiesTextRequest):
+    try:
+        return save_cookies_text(req.content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post('/api/ytdlp/cookies/file')
+async def ytdlp_upload_cookies_file(file: UploadFile = File(...)):
+    raw = await file.read()
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        raise HTTPException(status_code=400, detail='Cookies file must be UTF-8 text')
+    try:
+        return save_cookies_text(text)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete('/api/ytdlp/cookies')
+async def ytdlp_delete_cookies():
+    return delete_cookies_file()
 
 
 # --- WebSocket endpoints ---

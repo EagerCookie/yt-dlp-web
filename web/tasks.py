@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -12,7 +14,132 @@ from yt_dlp import YoutubeDL
 logger = logging.getLogger('yt-dlp-web')
 
 DOWNLOAD_DIR = os.environ.get('DOWNLOAD_DIR', '/downloads')
+DATA_DIR = os.path.dirname(os.environ.get('DB_PATH', '/data/downloads.db')) or '/data'
+YTDLP_SETTINGS_PATH = os.environ.get(
+    'YTDLP_SETTINGS_PATH', os.path.join(DATA_DIR, 'ytdlp_settings.json')
+)
+COOKIES_FILE_PATH = os.environ.get(
+    'YTDLP_COOKIES_PATH', os.path.join(DATA_DIR, 'cookies.txt')
+)
 MAX_CONCURRENT = int(os.environ.get('MAX_CONCURRENT_DOWNLOADS', '3'))
+SUPPORTED_BROWSERS = ('chrome', 'firefox', 'edge', 'brave', 'chromium', 'opera', 'safari', 'vivaldi')
+SUPPORTED_COOKIES_MODES = ('none', 'file', 'browser')
+_SAFE_PROFILE_RE = re.compile(r'^[A-Za-z0-9._ -]{1,128}$')
+
+
+def _default_ytdlp_settings() -> dict:
+    return {
+        'cookies_mode': 'none',
+        'cookies_from_browser': '',
+        'cookies_browser_profile': '',
+    }
+
+
+def load_ytdlp_settings() -> dict:
+    settings = _default_ytdlp_settings()
+    if os.path.exists(YTDLP_SETTINGS_PATH):
+        try:
+            with open(YTDLP_SETTINGS_PATH, 'r', encoding='utf-8') as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                settings = validate_ytdlp_settings(raw)
+        except Exception as e:
+            logger.warning('Failed to load %s: %s', YTDLP_SETTINGS_PATH, e)
+    return settings
+
+
+def validate_ytdlp_settings(raw: dict) -> dict:
+    mode = str(raw.get('cookies_mode', 'none')).strip().lower()
+    if mode not in SUPPORTED_COOKIES_MODES:
+        raise ValueError(f'Unsupported cookies_mode: {mode}')
+
+    browser = str(raw.get('cookies_from_browser', '') or '').strip().lower()
+    if browser and browser not in SUPPORTED_BROWSERS:
+        raise ValueError(f'Unsupported browser: {browser}. Allowed: {", ".join(SUPPORTED_BROWSERS)}')
+
+    profile = str(raw.get('cookies_browser_profile', '') or '').strip()
+    if profile and not _SAFE_PROFILE_RE.match(profile):
+        raise ValueError('Invalid browser profile name')
+
+    return {
+        'cookies_mode': mode,
+        'cookies_from_browser': browser,
+        'cookies_browser_profile': profile,
+    }
+
+
+def save_ytdlp_settings(raw: dict) -> dict:
+    validated = validate_ytdlp_settings(raw)
+    os.makedirs(os.path.dirname(YTDLP_SETTINGS_PATH) or '.', exist_ok=True)
+    with open(YTDLP_SETTINGS_PATH, 'w', encoding='utf-8') as f:
+        json.dump(validated, f, indent=2)
+    return validated
+
+
+def save_cookies_text(content: str) -> dict:
+    text = (content or '').strip()
+    if not text:
+        raise ValueError('Cookies content is empty')
+    if len(text.encode('utf-8')) > 5 * 1024 * 1024:
+        raise ValueError('Cookies file is too large (max 5 MB)')
+    has_netscape_line = any(
+        line and not line.startswith('#') and line.count('\t') >= 6
+        for line in text.splitlines()
+    )
+    if not has_netscape_line:
+        raise ValueError('Invalid format: expected Netscape cookies.txt (tab-separated lines)')
+
+    os.makedirs(os.path.dirname(COOKIES_FILE_PATH) or '.', exist_ok=True)
+    with open(COOKIES_FILE_PATH, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text + '\n')
+    try:
+        os.chmod(COOKIES_FILE_PATH, 0o600)
+    except OSError:
+        pass
+
+    current = load_ytdlp_settings()
+    current['cookies_mode'] = 'file'
+    save_ytdlp_settings(current)
+    return get_ytdlp_settings_status()
+
+
+def delete_cookies_file() -> dict:
+    if os.path.exists(COOKIES_FILE_PATH):
+        try:
+            os.remove(COOKIES_FILE_PATH)
+        except OSError:
+            pass
+    current = load_ytdlp_settings()
+    if current.get('cookies_mode') == 'file':
+        current['cookies_mode'] = 'none'
+        save_ytdlp_settings(current)
+    return get_ytdlp_settings_status()
+
+
+def get_ytdlp_settings_status() -> dict:
+    settings = load_ytdlp_settings()
+    has_file = os.path.isfile(COOKIES_FILE_PATH) and os.path.getsize(COOKIES_FILE_PATH) > 0
+    file_size = os.path.getsize(COOKIES_FILE_PATH) if has_file else 0
+    updated_at = os.path.getmtime(COOKIES_FILE_PATH) if has_file else None
+    return {
+        'settings': settings,
+        'has_cookies_file': has_file,
+        'cookies_file_size': file_size,
+        'cookies_updated_at': updated_at,
+        'supported_browsers': list(SUPPORTED_BROWSERS),
+    }
+
+
+def apply_ytdlp_auth_opts(params: dict) -> None:
+    """Inject runtime cookie settings into YoutubeDL options (no restart needed)."""
+    settings = load_ytdlp_settings()
+    mode = settings.get('cookies_mode', 'none')
+    if mode == 'file' and os.path.isfile(COOKIES_FILE_PATH) and os.path.getsize(COOKIES_FILE_PATH) > 0:
+        params['cookiefile'] = COOKIES_FILE_PATH
+    elif mode == 'browser' and settings.get('cookies_from_browser'):
+        browser = settings['cookies_from_browser']
+        profile = settings.get('cookies_browser_profile') or None
+        params['cookiesfrombrowser'] = (browser, profile) if profile else (browser,)
 
 FORMAT_PRESETS = {
     'best_video': {
@@ -142,6 +269,7 @@ def extract_info_only(url: str) -> dict:
         'logger': ydl_logger,
         'skip_download': True,
     }
+    apply_ytdlp_auth_opts(params)
     with YoutubeDL(params) as ydl:
         info = ydl.extract_info(url, download=False)
         if info is None:
@@ -225,6 +353,7 @@ def run_download(job_id: str, url: str, format_preset: str,
     }
     if preset.get('merge_output_format'):
         params['merge_output_format'] = preset['merge_output_format']
+    apply_ytdlp_auth_opts(params)
 
     # Send extracting status
     loop.call_soon_threadsafe(progress_queue.put_nowait, {

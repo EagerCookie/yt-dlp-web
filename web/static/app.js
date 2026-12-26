@@ -201,6 +201,7 @@ function navigateTo(view) {
         renderSettingsView();
         loadSnapcastStatus();
         loadSnapcastServerSettings();
+        loadYtdlpSettings();
     }
 }
 
@@ -224,6 +225,7 @@ function initRouter() {
             renderSettingsView();
             loadSnapcastStatus();
             loadSnapcastServerSettings();
+            loadYtdlpSettings();
         }
     }
 
@@ -243,6 +245,7 @@ function initRouter() {
             renderSettingsView();
             loadSnapcastStatus();
             loadSnapcastServerSettings();
+            loadYtdlpSettings();
         }
     });
 }
@@ -2688,6 +2691,162 @@ async function saveSnapcastServerSettings() {
         }
     } finally {
         if (btn) setLoading(btn, false);
+    }
+}
+
+// --- yt-dlp runtime cookies settings ---
+
+function _applyYtdlpSettingsUI(data) {
+    const s = data.settings || {};
+    const mode = s.cookies_mode || 'none';
+    const modeEl = $('ytdlp-cookies-mode');
+    if (modeEl) modeEl.value = mode;
+    const browserEl = $('ytdlp-cookies-browser');
+    if (browserEl) browserEl.value = s.cookies_from_browser || '';
+    const profileEl = $('ytdlp-cookies-profile');
+    if (profileEl) profileEl.value = s.cookies_browser_profile || '';
+
+    const hasFile = Boolean(data.has_cookies_file);
+    const fileStatus = $('ytdlp-cookies-file-status');
+    if (fileStatus) {
+        if (hasFile) {
+            const kb = Math.max(1, Math.round((data.cookies_file_size || 0) / 1024));
+            const dt = data.cookies_updated_at ? new Date(data.cookies_updated_at * 1000).toLocaleString() : '';
+            fileStatus.textContent = `Uploaded (${kb} KB${dt ? `, updated ${dt}` : ''}). Stored in /data/cookies.txt (0600).`;
+        } else {
+            fileStatus.textContent = 'No file uploaded. Stored securely in /data/cookies.txt (0600).';
+        }
+    }
+    const delBtn = $('ytdlp-cookies-del-btn');
+    if (delBtn) delBtn.hidden = !hasFile;
+
+    const badge = $('ytdlp-cookies-badge');
+    if (badge) {
+        if (mode === 'file' && hasFile) {
+            badge.textContent = 'cookies.txt';
+            badge.classList.add('settings-badge-online');
+        } else if (mode === 'browser' && s.cookies_from_browser) {
+            badge.textContent = s.cookies_from_browser;
+            badge.classList.add('settings-badge-online');
+        } else {
+            badge.textContent = 'Off';
+            badge.classList.remove('settings-badge-online');
+        }
+    }
+    onYtdlpCookiesModeChange();
+}
+
+function onYtdlpCookiesModeChange() {
+    const mode = $('ytdlp-cookies-mode')?.value || 'none';
+    const fileBox = $('ytdlp-cookies-file-box');
+    const browserBox = $('ytdlp-cookies-browser-box');
+    const hint = $('ytdlp-cookies-mode-hint');
+    if (fileBox) fileBox.hidden = mode !== 'file';
+    if (browserBox) browserBox.hidden = mode !== 'browser';
+    if (hint) {
+        if (mode === 'file') {
+            hint.textContent = 'Passes --cookies /data/cookies.txt (recommended for Docker).';
+        } else if (mode === 'browser') {
+            hint.textContent = 'Passes --cookies-from-browser <browser>[:<profile>].';
+        } else {
+            hint.textContent = 'No cookies will be sent.';
+        }
+    }
+}
+
+function _setYtdlpMsg(text, isError = false) {
+    const el = $('ytdlp-save-msg');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('settings-hint-warn', isError);
+}
+
+async function loadYtdlpSettings() {
+    try {
+        const resp = await fetch('/api/ytdlp/settings');
+        if (!resp.ok) return;
+        _applyYtdlpSettingsUI(await resp.json());
+    } catch (e) {
+        console.error('Failed to load yt-dlp settings', e);
+    }
+}
+
+async function saveYtdlpSettings() {
+    const btn = $('ytdlp-save-btn');
+    const payload = {
+        cookies_mode: $('ytdlp-cookies-mode')?.value || 'none',
+        cookies_from_browser: $('ytdlp-cookies-browser')?.value || '',
+        cookies_browser_profile: ($('ytdlp-cookies-profile')?.value || '').trim(),
+    };
+    if (btn) setLoading(btn, true);
+    _setYtdlpMsg('');
+    try {
+        const resp = await fetch('/api/ytdlp/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Failed to save settings');
+        _applyYtdlpSettingsUI(data);
+        _setYtdlpMsg('Saved. Applies to next info fetch and download.');
+    } catch (e) {
+        _setYtdlpMsg(e.message, true);
+    } finally {
+        if (btn) setLoading(btn, false);
+    }
+}
+
+async function uploadYtdlpCookiesFile(input) {
+    const file = input?.files?.[0];
+    if (!file) return;
+    const form = new FormData();
+    form.append('file', file);
+    _setYtdlpMsg('Uploading...');
+    try {
+        const resp = await fetch('/api/ytdlp/cookies/file', { method: 'POST', body: form });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Upload failed');
+        _applyYtdlpSettingsUI(data);
+        _setYtdlpMsg('cookies.txt uploaded and enabled.');
+    } catch (e) {
+        _setYtdlpMsg(e.message, true);
+    } finally {
+        input.value = '';
+    }
+}
+
+async function saveYtdlpCookiesText() {
+    const ta = $('ytdlp-cookies-text');
+    const content = ta?.value || '';
+    _setYtdlpMsg('Saving...');
+    try {
+        const resp = await fetch('/api/ytdlp/cookies/text', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Failed to save cookies');
+        if (ta) ta.value = '';
+        _applyYtdlpSettingsUI(data);
+        _setYtdlpMsg('cookies.txt saved and enabled.');
+    } catch (e) {
+        _setYtdlpMsg(e.message, true);
+    }
+}
+
+async function deleteYtdlpCookies() {
+    if (!confirm('Delete saved cookies.txt from server?')) return;
+    _setYtdlpMsg('');
+    try {
+        const resp = await fetch('/api/ytdlp/cookies', { method: 'DELETE' });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Delete failed');
+        _applyYtdlpSettingsUI(data);
+        _setYtdlpMsg('cookies.txt deleted.');
+    } catch (e) {
+        _setYtdlpMsg(e.message, true);
     }
 }
 

@@ -347,22 +347,80 @@
                         </div>
                     </section>
 
-                    <!-- Additional Settings / yt-dlp (placeholder for upcoming options) -->
+                    <!-- yt-dlp Authentication / Cookies Settings -->
                     <section class="card settings-card">
                         <div class="settings-card-header">
-                            <h2>yt-dlp &amp; Downloads</h2>
-                            <span class="settings-badge settings-badge-muted">Planned</span>
+                            <h2>yt-dlp &amp; Downloads (Cookies)</h2>
+                            <span class="settings-badge settings-badge-muted" id="ytdlp-cookies-badge">Off</span>
                         </div>
-                        <p class="settings-desc">Additional options for downloads and authentication.</p>
+                        <p class="settings-desc">Passed to <code>yt-dlp</code> at runtime on every info fetch and download (no restart required) — fixes YouTube age-restricted videos.</p>
 
-                        <div class="settings-placeholder">
+                        <div class="settings-row">
+                            <div>
+                                <label class="settings-label" for="ytdlp-cookies-mode">Cookies source</label>
+                                <div class="settings-hint" id="ytdlp-cookies-mode-hint">No cookies will be sent.</div>
+                            </div>
+                            <select class="settings-input" id="ytdlp-cookies-mode" onchange="onYtdlpCookiesModeChange()">
+                                <option value="none">Disabled</option>
+                                <option value="file">cookies.txt file (--cookies)</option>
+                                <option value="browser">From browser (--cookies-from-browser)</option>
+                            </select>
+                        </div>
+
+                        <!-- --cookies /data/cookies.txt -->
+                        <div id="ytdlp-cookies-file-box" hidden>
                             <div class="settings-row">
                                 <div>
-                                    <div class="settings-label">Browser cookies (<code>cookies.txt</code>)</div>
-                                    <div class="settings-hint">For age-restricted or member-only YouTube videos that require an authenticated browser session. Not yet configurable from UI.</div>
+                                    <div class="settings-label">Netscape <code>cookies.txt</code></div>
+                                    <div class="settings-hint" id="ytdlp-cookies-file-status">No file uploaded. Stored securely in <code>/data/cookies.txt</code> (0600).</div>
                                 </div>
-                                <span class="settings-pill">Coming soon</span>
+                                <div class="settings-latency-ctrl">
+                                    <input type="file" id="ytdlp-cookies-file-input" accept=".txt,text/plain" hidden onchange="uploadYtdlpCookiesFile(this)">
+                                    <button type="button" class="btn-sm" onclick="document.getElementById('ytdlp-cookies-file-input').click()">Upload .txt</button>
+                                    <button type="button" class="btn-sm" id="ytdlp-cookies-del-btn" onclick="deleteYtdlpCookies()" hidden>Delete</button>
+                                </div>
                             </div>
+                            <div class="settings-row settings-row-col">
+                                <label class="settings-label" for="ytdlp-cookies-text">Or paste <code>cookies.txt</code> contents</label>
+                                <textarea id="ytdlp-cookies-text" class="settings-textarea" rows="4"
+                                          placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	..."></textarea>
+                                <div class="settings-actions-inline">
+                                    <button type="button" class="btn-sm" onclick="saveYtdlpCookiesText()">Save pasted cookies</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- --cookies-from-browser -->
+                        <div id="ytdlp-cookies-browser-box" hidden>
+                            <div class="settings-row">
+                                <div>
+                                    <label class="settings-label" for="ytdlp-cookies-browser">Browser</label>
+                                    <div class="settings-hint settings-hint-warn">Works only if the browser profile exists inside the container / host. In Docker, prefer <code>cookies.txt</code>.</div>
+                                </div>
+                                <select class="settings-input" id="ytdlp-cookies-browser">
+                                    <option value="">Select browser...</option>
+                                    <option value="chrome">chrome</option>
+                                    <option value="firefox">firefox</option>
+                                    <option value="edge">edge</option>
+                                    <option value="brave">brave</option>
+                                    <option value="chromium">chromium</option>
+                                    <option value="opera">opera</option>
+                                    <option value="safari">safari</option>
+                                    <option value="vivaldi">vivaldi</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div>
+                                    <label class="settings-label" for="ytdlp-cookies-profile">Profile (optional)</label>
+                                    <div class="settings-hint">e.g. <code>Default</code> or <code>Profile 1</code></div>
+                                </div>
+                                <input type="text" class="settings-input" id="ytdlp-cookies-profile" placeholder="Default (optional)">
+                            </div>
+                        </div>
+
+                        <div class="settings-row settings-actions">
+                            <button type="button" class="btn-primary" id="ytdlp-save-btn" onclick="saveYtdlpSettings()">Save Cookies Settings</button>
+                            <span class="settings-hint" id="ytdlp-save-msg"></span>
                         </div>
                     </section>
                 </div>
